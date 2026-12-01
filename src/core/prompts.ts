@@ -20,6 +20,7 @@ export function buildSystemPrompt(params: {
     refactor: 'Task: Refactor the provided code for clarity, performance, modularity, and strong typing while preserving behavior.',
     tests: 'Task: Write thorough, runnable unit tests covering normal cases, edge cases, and failure modes.',
     explain: 'Task: Return the input code annotated with concise, accurate inline technical comments explaining logic and complexity.',
+    audit: 'Task: Perform a security, bug, and complexity audit of the provided code. Output ONLY a JSON audit report (`json` fenced block) or annotated code with `// AUDIT:` comments. Zero prose.',
   };
 
   const langDirective =

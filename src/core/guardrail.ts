@@ -36,6 +36,7 @@ const LANGUAGE_MAP: Array<{ lang: string; patterns: RegExp[] }> = [
 ];
 
 const CODING_SIGNALS: Array<{ category: GuardrailCategory; pattern: RegExp; label: string }> = [
+  { category: 'security_audit', pattern: /\b(audit|security\s*scan|vulnerabilit(y|ies)|xss|sql\s*injection|complexity|static\s*analysis|lint|review\s+(this|the)\s+code)\b/i, label: 'security_audit' },
   { category: 'debugging', pattern: /\b(fix|debug|bug|error|exception|traceback|stack\s*trace|broken|crash|undefined\s+is\s+not|typeerror|syntaxerror|referenceerror|segfault|failing)\b/i, label: 'debugging' },
   { category: 'testing', pattern: /\b(unit\s*test|test\s*case|tests?|vitest|jest|pytest|mocha|assert|mock|stub|tdd|coverage)\b/i, label: 'testing' },
   { category: 'refactoring', pattern: /\b(refactor|optimize|clean\s*up|simplify|convert\s+to|migrate|type\s+it|add\s+types|memoize|async|concurrent|parallelize)\b/i, label: 'refactoring' },
@@ -71,6 +72,7 @@ export function detectLanguage(prompt: string, activeCode?: string, explicitLang
 
 export function inferTaskMode(prompt: string, explicitMode?: TaskMode): TaskMode {
   if (explicitMode) return explicitMode;
+  if (/\b(audit|security\s*scan|vulnerabilit(y|ies)|complexity|static\s*analysis|review\s+(this|the)\s+code)\b/i.test(prompt)) return 'audit';
   if (/\b(fix|debug|bug|error|broken|traceback|stack\s*trace|failing)\b/i.test(prompt)) return 'fix';
   if (/\b(test|unit\s*test|pytest|vitest|jest|spec)\b/i.test(prompt)) return 'tests';
   if (/\b(refactor|optimize|clean\s*up|simplify|convert\s+to|add\s+types)\b/i.test(prompt)) return 'refactor';

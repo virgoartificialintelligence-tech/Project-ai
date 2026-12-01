@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { DEFAULT_MODELS, evaluateGuardrail, runCodeOnlyAI } from '../src/core/index.js';
+import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runCodeOnlyAI } from '../src/core/index.js';
 import type { GenerateRequest } from '../src/core/types.js';
 
 const PORT = Number(process.env.PORT || 5173);
@@ -39,6 +39,12 @@ async function createApp() {
       explicitLanguage: body.language,
     });
     res.json(result);
+  });
+
+  app.post('/api/analyze', (req, res) => {
+    const code = String(req.body?.code ?? '');
+    const language = String(req.body?.language ?? 'typescript');
+    res.json(analyzeCode(code, language));
   });
 
   app.post('/api/generate', async (req, res) => {

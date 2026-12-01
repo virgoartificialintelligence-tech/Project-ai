@@ -1,4 +1,6 @@
-export type TaskMode = 'generate' | 'fix' | 'refactor' | 'tests' | 'explain';
+import type { CodeAnalysis } from './analyzer.js';
+
+export type TaskMode = 'generate' | 'fix' | 'refactor' | 'tests' | 'explain' | 'audit';
 
 export type StrictnessMode = 'pure' | 'comments' | 'diff';
 
@@ -38,6 +40,7 @@ export type GuardrailCategory =
   | 'debugging'
   | 'refactoring'
   | 'testing'
+  | 'security_audit'
   | 'code_explanation'
   | 'follow_up_coding'
   | 'prompt_injection'
@@ -70,6 +73,7 @@ export interface GenerateResponse {
   rawCode: string;
   primaryLanguage: string;
   refusal?: string;
+  analysis?: CodeAnalysis;
   metrics: {
     durationMs: number;
     linesGenerated: number;

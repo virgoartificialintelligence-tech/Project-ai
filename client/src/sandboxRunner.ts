@@ -15,6 +15,15 @@ function formatArg(arg: unknown): string {
   }
 }
 
+function detectExportedComponentName(code: string): string | null {
+  const fnMatch = code.match(/export\s+(?:default\s+)?function\s+([A-Z]\w*)/);
+  if (fnMatch) return fnMatch[1];
+  const constMatch = code.match(/export\s+(?:const|let)\s+([A-Z]\w*)\s*=/);
+  if (constMatch) return constMatch[1];
+  const plainFn = code.match(/function\s+([A-Z]\w*)/);
+  return plainFn ? plainFn[1] : null;
+}
+
 export async function runInBrowserSandbox(
   code: string,
   language: string
@@ -31,13 +40,70 @@ export async function runInBrowserSandbox(
     };
   }
 
-  if (!['javascript', 'js', 'typescript', 'ts', 'tsx', 'jsx'].includes(lang)) {
+  // Live React TSX/JSX Preview in sandboxed iframe
+  if (lang === 'tsx' || lang === 'jsx') {
+    const res = await fetch('/api/transpile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        kind: 'console',
+        logs: [],
+        error: data.error || 'TSX transpilation failed',
+        durationMs: Math.round(performance.now() - started),
+      };
+    }
+    const data = (await res.json()) as { js: string };
+    const compName = detectExportedComponentName(code) ?? 'App';
+    const cleanedJs = data.js
+      .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+      .replace(/\bexport\s+(default\s+)?/g, '');
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 p-4 min-h-screen">
+  <div id="root"></div>
+  <script type="module">
+    import React, { useState, useEffect, useMemo, useRef, useCallback } from 'https://esm.sh/react@19';
+    import { createRoot } from 'https://esm.sh/react-dom/client@19';
+    window.React = React;
+    try {
+      ${cleanedJs}
+      const Target = typeof ${compName} !== 'undefined' ? ${compName} : null;
+      if (Target) {
+        createRoot(document.getElementById('root')).render(React.createElement(Target));
+      } else {
+        document.getElementById('root').innerHTML = '<pre style="color:#f87171">No React component found to mount.</pre>';
+      }
+    } catch (err) {
+      document.getElementById('root').innerHTML = '<pre style="color:#f87171">' + String(err) + '</pre>';
+    }
+  </script>
+</body>
+</html>`;
+
+    return {
+      kind: 'html',
+      logs: [],
+      html,
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  if (!['javascript', 'js', 'typescript', 'ts'].includes(lang)) {
     return {
       kind: 'unsupported',
       logs: [
         {
           level: 'warn',
-          text: `In-browser sandbox supports JavaScript, TypeScript, and HTML. Copy or download this ${language.toUpperCase()} file to run it locally.`,
+          text: `In-browser sandbox supports JavaScript, TypeScript, React (TSX/JSX), and HTML. Copy or download this ${language.toUpperCase()} file to run it locally.`,
         },
       ],
       durationMs: 0,
@@ -45,7 +111,7 @@ export async function runInBrowserSandbox(
   }
 
   let jsCode = code;
-  if (['typescript', 'ts', 'tsx', 'jsx'].includes(lang)) {
+  if (lang === 'typescript' || lang === 'ts') {
     const res = await fetch('/api/transpile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -61,7 +127,6 @@ export async function runInBrowserSandbox(
       };
     }
     const data = (await res.json()) as { js: string };
-    // Strip ESM export keywords so standalone worker executes cleanly
     jsCode = data.js.replace(/\bexport\s+(default\s+)?/g, '');
   } else {
     jsCode = jsCode.replace(/\bexport\s+(default\s+)?/g, '');

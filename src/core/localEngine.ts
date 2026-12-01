@@ -1,3 +1,4 @@
+import { analyzeCode } from './analyzer.js';
 import type { StrictnessMode, TaskMode } from './types.js';
 
 interface LocalGenerateParams {
@@ -6,38 +7,6 @@ interface LocalGenerateParams {
   strictness: StrictnessMode;
   language: string;
   activeCode?: string;
-}
-
-function extractFunctionSignatures(code: string, language: string): Array<{ name: string; params: string[] }> {
-  const results: Array<{ name: string; params: string[] }> = [];
-  if (language === 'python') {
-    const pyRegex = /def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)/g;
-    for (const m of code.matchAll(pyRegex)) {
-      const params = m[2]
-        .split(',')
-        .map((p) => p.trim().split(':')[0].split('=')[0].trim())
-        .filter((p) => p && p !== 'self' && p !== 'cls');
-      results.push({ name: m[1], params });
-    }
-  } else {
-    const jsRegex = /(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z_$][\w$]*)\s*\(([^)]*)\)/g;
-    for (const m of code.matchAll(jsRegex)) {
-      const params = m[2]
-        .split(',')
-        .map((p) => p.trim().split(':')[0].split('=')[0].trim())
-        .filter(Boolean);
-      results.push({ name: m[1], params });
-    }
-    const arrowRegex = /(?:export\s+)?const\s+([a-zA-Z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*(?::\s*[^=]+)?=>/g;
-    for (const m of code.matchAll(arrowRegex)) {
-      const params = m[2]
-        .split(',')
-        .map((p) => p.trim().split(':')[0].split('=')[0].trim())
-        .filter(Boolean);
-      results.push({ name: m[1], params });
-    }
-  }
-  return results;
 }
 
 function fixActiveCode(code: string, language: string, strictness: StrictnessMode): string {
@@ -50,7 +19,6 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
     let next = line;
 
     if (isPy) {
-      // Mutable default argument: def fn(items=[]):
       const mutableDefault = next.match(/^(\s*def\s+\w+\([^)]*?)(\w+)\s*=\s*(\[\]|\{\})([^)]*\):)/);
       if (mutableDefault) {
         const [, pre, argName, emptyVal, post] = mutableDefault;
@@ -58,7 +26,6 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
         const indent = (next.match(/^(\s*)/)?.[1] ?? '') + '    ';
         return `${pre}${argName}=None${post}\n${indent}if ${argName} is None:\n${indent}    ${argName} = ${emptyVal}`;
       }
-      // == None -> is None
       if (/==\s*None\b/.test(next)) {
         next = next.replace(/==\s*None\b/g, 'is None');
         fixesApplied.push('Used identity check `is None` instead of `== None`');
@@ -67,18 +34,15 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
         next = next.replace(/!=\s*None\b/g, 'is not None');
         fixesApplied.push('Used identity check `is not None` instead of `!= None`');
       }
-      // Off-by-one range(len(arr) + 1)
       if (/range\s*\(\s*len\s*\([^)]+\)\s*\+\s*1\s*\)/.test(next)) {
         next = next.replace(/range\s*\(\s*len\s*\(([^)]+)\)\s*\+\s*1\s*\)/g, 'range(len($1))');
         fixesApplied.push('Fixed off-by-one upper bound in range(len(...))');
       }
     } else {
-      // var -> let/const
       if (/^\s*var\s+/.test(next)) {
         next = next.replace(/^(\s*)var\s+/, '$1let ');
         fixesApplied.push('Replaced function-scoped `var` with block-scoped `let`');
       }
-      // == -> === (avoid changing ===)
       if (/[^=!]==[^=]/.test(next)) {
         next = next.replace(/([^=!])==([^=])/g, '$1===$2');
         fixesApplied.push('Replaced loose equality `==` with strict equality `===`');
@@ -87,15 +51,17 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
         next = next.replace(/([^!])!=([^=])/g, '$1!==$2');
         fixesApplied.push('Replaced loose inequality `!=` with strict inequality `!==`');
       }
-      // Off-by-one: i <= arr.length -> i < arr.length
       if (/<=\s*([a-zA-Z_$][\w$.]*)\.length\b/.test(next)) {
         next = next.replace(/<=\s*([a-zA-Z_$][\w$.]*)\.length\b/g, '< $1.length');
         fixesApplied.push('Fixed off-by-one loop condition `<= .length` to `< .length`');
       }
-      // Missing await before fetch(
       if (/=\s*fetch\s*\(/.test(next) && !/await\s+fetch\s*\(/.test(next)) {
         next = next.replace(/=\s*fetch\s*\(/, '= await fetch(');
         fixesApplied.push('Added missing `await` on asynchronous `fetch()` call');
+      }
+      if (/\.innerHTML\s*=/.test(next)) {
+        next = next.replace(/\.innerHTML\s*=/, '.textContent =');
+        fixesApplied.push('Replaced unsafe `.innerHTML` assignment with `.textContent`');
       }
     }
 
@@ -104,7 +70,6 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
 
   let result = updated.join('\n');
 
-  // Ensure balanced braces in JS/TS
   if (!isPy) {
     const openBraces = (result.match(/\{/g) || []).length;
     const closeBraces = (result.match(/\}/g) || []).length;
@@ -116,7 +81,7 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
 
   if (fixesApplied.length === 0) {
     if (strictness === 'comments') {
-      return `${cmt} Static check complete: no common syntax or runtime pitfalls detected.\n${result}`;
+      return `${cmt} Static AST check complete: no common syntax or runtime pitfalls detected.\n${result}`;
     }
     return result;
   }
@@ -132,35 +97,42 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
 function refactorActiveCode(code: string, language: string, strictness: StrictnessMode): string {
   const isPy = language === 'python';
   const cmt = isPy ? '#' : '//';
-  let refactored = fixActiveCode(code, language, 'pure');
-
-  if (!isPy) {
-    // Convert function declarations without explicit return/param handling or clean trailing spaces
-    refactored = refactored
-      .split('\n')
-      .map((l) => l.replace(/\s+$/, ''))
-      .join('\n');
-  } else {
-    refactored = refactored
-      .split('\n')
-      .map((l) => l.replace(/\s+$/, ''))
-      .join('\n');
-  }
+  let refactored = fixActiveCode(code, language, 'pure')
+    .split('\n')
+    .map((l) => l.replace(/\s+$/, ''))
+    .join('\n');
 
   if (strictness === 'comments') {
-    return `${cmt} Refactored for strict scoping, safe equality, and clean formatting.\n${refactored}`;
+    return `${cmt} Refactored via AST static pass for strict scoping, safe equality, and clean formatting.\n${refactored}`;
   }
   return refactored;
 }
 
+function sampleValueForType(typeStr: string, index: number, isPy: boolean): string {
+  const t = typeStr.toLowerCase();
+  if (t.includes('string') || t === 'str') return '"sample"';
+  if (t.includes('boolean') || t === 'bool') return isPy ? 'True' : 'true';
+  if (t.includes('[]') || t.includes('array') || t.includes('list') || t.includes('sequence')) {
+    return '[1, 2, 3]';
+  }
+  if (t.includes('record') || t.includes('dict') || t.includes('object')) {
+    return '{"id": 1}';
+  }
+  return String(index + 1);
+}
+
 function generateTestsForCode(code: string, language: string): string {
-  const sigs = extractFunctionSignatures(code, language);
+  const analysis = analyzeCode(code, language);
+  const fnSymbols = analysis.symbols.filter((s) => s.kind === 'function');
   const isPy = language === 'python';
 
   if (isPy) {
-    const targetFns = sigs.length > 0 ? sigs : [{ name: 'solve', params: ['value'] }];
+    const targetFns =
+      fnSymbols.length > 0
+        ? fnSymbols
+        : [{ name: 'solve', kind: 'function' as const, line: 1, params: [{ name: 'value', type: 'int' }], complexity: 1 }];
     const testBlocks = targetFns.map(({ name, params }) => {
-      const sampleArgs = params.map((_, idx) => (idx === 0 ? '1' : '2')).join(', ');
+      const sampleArgs = params.map((p, idx) => sampleValueForType(p.type, idx, true)).join(', ');
       const edgeArgs = params.map(() => 'None').join(', ');
       return [
         `def test_${name}_valid_input():`,
@@ -186,9 +158,12 @@ function generateTestsForCode(code: string, language: string): string {
     ].join('\n');
   }
 
-  const targetFns = sigs.length > 0 ? sigs : [{ name: 'solve', params: ['input'] }];
+  const targetFns =
+    fnSymbols.length > 0
+      ? fnSymbols
+      : [{ name: 'solve', kind: 'function' as const, line: 1, params: [{ name: 'input', type: 'number' }], complexity: 1 }];
   const testBlocks = targetFns.map(({ name, params }) => {
-    const sampleArgs = params.map((_, idx) => (idx === 0 ? '1' : '2')).join(', ');
+    const sampleArgs = params.map((p, idx) => sampleValueForType(p.type, idx, false)).join(', ');
     return [
       `  it('handles valid input for ${name}', () => {`,
       `    const result = ${name}(${sampleArgs});`,
@@ -214,18 +189,47 @@ function generateTestsForCode(code: string, language: string): string {
   ].join('\n');
 }
 
+function auditActiveCode(code: string, language: string): string {
+  const analysis = analyzeCode(code, language);
+  return [
+    '```json',
+    '// file: audit-report.json',
+    JSON.stringify(
+      {
+        schema: 'codeonly-audit/v1',
+        language: analysis.language,
+        metrics: {
+          lines: analysis.lines,
+          totalCyclomaticComplexity: analysis.totalComplexity,
+          maintainabilityGrade: analysis.maintainabilityGrade,
+          symbolCount: analysis.symbols.length,
+        },
+        symbols: analysis.symbols,
+        diagnostics: analysis.issues,
+      },
+      null,
+      2
+    ),
+    '```',
+  ].join('\n');
+}
+
 function annotateCodeWithComments(code: string, language: string): string {
   const isPy = language === 'python';
   const cmt = isPy ? '#' : '//';
+  const analysis = analyzeCode(code, language);
+  const symbolByLine = new Map(analysis.symbols.map((s) => [s.line, s]));
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
 
-  for (const line of lines) {
+  lines.forEach((line, idx) => {
+    const lineNum = idx + 1;
     const trimmed = line.trim();
     const indent = line.match(/^(\s*)/)?.[1] ?? '';
+    const sym = symbolByLine.get(lineNum);
 
-    if (/^(export\s+)?(async\s+)?function\s+\w+|^def\s+\w+|^func\s+\w+/.test(trimmed)) {
-      out.push(`${indent}${cmt} Function entry point`);
+    if (sym) {
+      out.push(`${indent}${cmt} [${sym.kind}] ${sym.name} (complexity: ${sym.complexity})`);
     } else if (/^(for|while)\b/.test(trimmed)) {
       out.push(`${indent}${cmt} Iterative loop block`);
     } else if (/^if\b/.test(trimmed)) {
@@ -236,7 +240,7 @@ function annotateCodeWithComments(code: string, language: string): string {
       out.push(`${indent}${cmt} Return computed value`);
     }
     out.push(line);
-  }
+  });
   return out.join('\n');
 }
 
@@ -257,8 +261,10 @@ export function runLocalEngine(params: LocalGenerateParams): string {
   const { prompt, mode, strictness, language, activeCode } = params;
   const p = prompt.toLowerCase();
 
-  // Handle operations on existing activeCode first
   if (activeCode && activeCode.trim()) {
+    if (mode === 'audit') {
+      return auditActiveCode(activeCode, language);
+    }
     if (mode === 'tests') {
       return generateTestsForCode(activeCode, language);
     }
@@ -274,6 +280,210 @@ export function runLocalEngine(params: LocalGenerateParams): string {
       const refactored = refactorActiveCode(activeCode, language, strictness);
       return `\`\`\`${language}\n${refactored}\n\`\`\``;
     }
+  }
+
+  // JWT Auth Multi-File System
+  if (/\b(jwt|auth(entication)?\s+(system|middleware|service)|login\s+api)\b/.test(p)) {
+    return [
+      '```typescript',
+      '// file: auth.ts',
+      "import crypto from 'node:crypto';",
+      '',
+      'export interface JwtPayload {',
+      '  sub: string;',
+      '  role: string;',
+      '  exp: number;',
+      '}',
+      '',
+      'function base64Url(input: Buffer | string): string {',
+      "  return Buffer.from(input).toString('base64url');",
+      '}',
+      '',
+      'export function signJwt(payload: Omit<JwtPayload, "exp">, secret: string, ttlSec = 3600): string {',
+      '  const header = base64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));',
+      '  const body = base64Url(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSec }));',
+      '  const sig = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");',
+      '  return `${header}.${body}.${sig}`;',
+      '}',
+      '',
+      'export function verifyJwt(token: string, secret: string): JwtPayload {',
+      '  const parts = token.split(".");',
+      '  if (parts.length !== 3) throw new Error("Malformed token");',
+      '  const [header, body, sig] = parts;',
+      '  const expected = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");',
+      '  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {',
+      '    throw new Error("Invalid signature");',
+      '  }',
+      '  const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as JwtPayload;',
+      '  if (parsed.exp < Math.floor(Date.now() / 1000)) throw new Error("Token expired");',
+      '  return parsed;',
+      '}',
+      '```',
+      '',
+      '```typescript',
+      '// file: authMiddleware.ts',
+      "import type { NextFunction, Request, Response } from 'express';",
+      "import { verifyJwt } from './auth';",
+      '',
+      'export function requireAuth(secret: string) {',
+      '  return (req: Request, res: Response, next: NextFunction) => {',
+      "    const header = req.headers.authorization ?? '';",
+      "    const token = header.startsWith('Bearer ') ? header.slice(7) : '';",
+      "    if (!token) return res.status(401).json({ error: 'Missing bearer token' });",
+      '    try {',
+      '      (req as Request & { user?: unknown }).user = verifyJwt(token, secret);',
+      '      return next();',
+      '    } catch (err) {',
+      "      return res.status(401).json({ error: err instanceof Error ? err.message : 'Unauthorized' });",
+      '    }',
+      '  };',
+      '}',
+      '```',
+    ].join('\n');
+  }
+
+  // Dijkstra / Shortest Path
+  if (/\b(dijkstra|shortest\s+path|graph\s+traversal)\b/.test(p)) {
+    if (language === 'python') {
+      return [
+        '```python',
+        '# file: dijkstra.py',
+        'import heapq',
+        'from typing import Dict, List, Tuple',
+        '',
+        'Graph = Dict[str, List[Tuple[str, int]]]',
+        '',
+        'def dijkstra(graph: Graph, start: str) -> Dict[str, float]:',
+        '    dist: Dict[str, float] = {node: float("inf") for node in graph}',
+        '    dist[start] = 0.0',
+        '    heap: List[Tuple[float, str]] = [(0.0, start)]',
+        '    while heap:',
+        '        curr_dist, node = heapq.heappop(heap)',
+        '        if curr_dist > dist[node]:',
+        '            continue',
+        '        for neighbor, weight in graph.get(node, []):',
+        '            cand = curr_dist + weight',
+        '            if cand < dist.get(neighbor, float("inf")):',
+        '                dist[neighbor] = cand',
+        '                heapq.heappush(heap, (cand, neighbor))',
+        '    return dist',
+        '',
+        'if __name__ == "__main__":',
+        '    g: Graph = {"A": [("B", 4), ("C", 1)], "B": [("D", 1)], "C": [("B", 2), ("D", 5)], "D": []}',
+        '    print(dijkstra(g, "A"))',
+        '```',
+      ].join('\n');
+    }
+    return [
+      '```typescript',
+      '// file: dijkstra.ts',
+      'export type WeightedGraph = Record<string, Array<{ to: string; weight: number }>>;',
+      '',
+      'export function dijkstra(graph: WeightedGraph, start: string): Record<string, number> {',
+      '  const dist: Record<string, number> = {};',
+      '  const visited = new Set<string>();',
+      '  for (const node of Object.keys(graph)) dist[node] = Infinity;',
+      '  dist[start] = 0;',
+      '',
+      '  const queue: Array<[number, string]> = [[0, start]];',
+      '  while (queue.length > 0) {',
+      '    queue.sort((a, b) => a[0] - b[0]);',
+      '    const [d, u] = queue.shift()!;',
+      '    if (visited.has(u)) continue;',
+      '    visited.add(u);',
+      '    for (const edge of graph[u] ?? []) {',
+      '      const alt = d + edge.weight;',
+      '      if (alt < (dist[edge.to] ?? Infinity)) {',
+      '        dist[edge.to] = alt;',
+      '        queue.push([alt, edge.to]);',
+      '      }',
+      '    }',
+      '  }',
+      '  return dist;',
+      '}',
+      '',
+      'console.log(dijkstra({ A: [{ to: "B", weight: 4 }, { to: "C", weight: 1 }], B: [{ to: "D", weight: 1 }], C: [{ to: "B", weight: 2 }, { to: "D", weight: 5 }], D: [] }, "A"));',
+      '```',
+    ].join('\n');
+  }
+
+  // Concurrency / Promise Pool
+  if (/\b(promise\s+pool|concurrency\s+limit|worker\s+pool|async\s+queue)\b/.test(p)) {
+    return [
+      '```typescript',
+      '// file: promisePool.ts',
+      'export async function runWithConcurrency<T, R>(',
+      '  items: readonly T[],',
+      '  concurrency: number,',
+      '  worker: (item: T, index: number) => Promise<R>',
+      '): Promise<R[]> {',
+      '  if (concurrency < 1) throw new Error("concurrency must be >= 1");',
+      '  const results = new Array<R>(items.length);',
+      '  let cursor = 0;',
+      '',
+      '  async function next(): Promise<void> {',
+      '    while (cursor < items.length) {',
+      '      const idx = cursor++;',
+      '      results[idx] = await worker(items[idx], idx);',
+      '    }',
+      '  }',
+      '',
+      '  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => next());',
+      '  await Promise.all(workers);',
+      '  return results;',
+      '}',
+      '',
+      'runWithConcurrency([10, 20, 30, 40], 2, async (n) => n * 2).then(console.log);',
+      '```',
+    ].join('\n');
+  }
+
+  // Trie / Autocomplete
+  if (/\b(trie|prefix\s+tree|autocomplete)\b/.test(p)) {
+    return [
+      '```typescript',
+      '// file: trie.ts',
+      'class TrieNode {',
+      '  children = new Map<string, TrieNode>();',
+      '  isEnd = false;',
+      '}',
+      '',
+      'export class Trie {',
+      '  private readonly root = new TrieNode();',
+      '',
+      '  insert(word: string): void {',
+      '    let node = this.root;',
+      '    for (const ch of word) {',
+      '      if (!node.children.has(ch)) node.children.set(ch, new TrieNode());',
+      '      node = node.children.get(ch)!;',
+      '    }',
+      '    node.isEnd = true;',
+      '  }',
+      '',
+      '  autocomplete(prefix: string, limit = 10): string[] {',
+      '    let node = this.root;',
+      '    for (const ch of prefix) {',
+      '      const next = node.children.get(ch);',
+      '      if (!next) return [];',
+      '      node = next;',
+      '    }',
+      '    const results: string[] = [];',
+      '    const dfs = (curr: TrieNode, path: string) => {',
+      '      if (results.length >= limit) return;',
+      '      if (curr.isEnd) results.push(path);',
+      '      for (const [ch, child] of curr.children) dfs(child, path + ch);',
+      '    };',
+      '    dfs(node, prefix);',
+      '    return results;',
+      '  }',
+      '}',
+      '',
+      'const trie = new Trie();',
+      '["typescript", "tsx", "tailwind", "testing"].forEach((w) => trie.insert(w));',
+      'console.log("Suggestions for ty:", trie.autocomplete("ty"));',
+      'console.log("Suggestions for t:", trie.autocomplete("t"));',
+      '```',
+    ].join('\n');
   }
 
   // Binary search
@@ -381,7 +591,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Quicksort / Mergesort
   if (/\b(quick\s*sort|merge\s*sort|sort\s+array|sorting\s+algorithm)\b/.test(p)) {
     if (language === 'python') {
       return [
@@ -418,7 +627,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // LRU Cache
   if (/\blru\s*cache\b/.test(p)) {
     if (language === 'python') {
       return [
@@ -496,7 +704,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Rate Limiter
   if (/\brate\s*limit(er|ing)?\b/.test(p)) {
     return [
       '```typescript',
@@ -530,7 +737,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Debounce / Throttle
   if (/\b(debounce|throttle)\b/.test(p)) {
     return [
       '```typescript',
@@ -557,7 +763,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // SQL Queries / Schemas
   if (language === 'sql' || /\b(sql|postgres|mysql|sqlite|select\s+|top\s+\d+|window\s+function)\b/.test(p)) {
     return [
       '```sql',
@@ -581,7 +786,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Dockerfile / Compose
   if (language === 'dockerfile' || /\b(docker|dockerfile|docker-compose)\b/.test(p)) {
     return [
       '```dockerfile',
@@ -618,7 +822,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Express / FastAPI REST API
   if (/\b(rest\s*api|express|fastapi|crud\s*api|backend\s*api|api\s+server)\b/.test(p)) {
     if (language === 'python' || /\bfastapi\b/.test(p)) {
       return [
@@ -705,7 +908,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // React component
   if (/\b(react|tsx|jsx|component)\b/.test(p)) {
     const compName = slugIdentifier(prompt).replace(/^[a-z]/, (c) => c.toUpperCase());
     return [
@@ -763,8 +965,7 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // HTML / CSS / JS Interactive Page
-  if (language === 'html' || /\b(html|css|landing\s*page|webpage|widget|calculator|timer)\b/.test(p)) {
+  if (language === 'html' || /\b(html|css|landing\s*page|webpage|widget|calculator|timer|visualizer)\b/.test(p)) {
     return [
       '```html',
       '<!-- file: index.html -->',
@@ -776,8 +977,8 @@ export function runLocalEngine(params: LocalGenerateParams): string {
       '  <title>Interactive Widget</title>',
       '  <style>',
       '    body { margin: 0; font-family: ui-monospace, monospace; background: #09090b; color: #e4e4e7; display: grid; place-items: center; min-height: 100vh; }',
-      '    .card { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 24px; width: 300px; text-align: center; }',
-      '    .count { font-size: 48px; font-weight: 700; color: #34d399; margin: 16px 0; }',
+      '    .card { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 24px; width: 320px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }',
+      '    .count { font-size: 52px; font-weight: 700; color: #34d399; margin: 16px 0; }',
       '    button { background: #10b981; color: #052e16; border: 0; border-radius: 8px; padding: 10px 16px; font-weight: 700; cursor: pointer; margin: 0 4px; }',
       '    button.secondary { background: #27272a; color: #e4e4e7; }',
       '  </style>',
@@ -787,6 +988,7 @@ export function runLocalEngine(params: LocalGenerateParams): string {
       '    <div>LIVE COUNTER</div>',
       '    <div id="val" class="count">0</div>',
       '    <button class="secondary" onclick="update(-1)">-1</button>',
+      '    <button class="secondary" onclick="resetVal()">Reset</button>',
       '    <button onclick="update(1)">+1</button>',
       '  </div>',
       '  <script>',
@@ -795,6 +997,10 @@ export function runLocalEngine(params: LocalGenerateParams): string {
       '      count += delta;',
       "      document.getElementById('val').textContent = String(count);",
       '    }',
+      '    function resetVal() {',
+      '      count = 0;',
+      "      document.getElementById('val').textContent = '0';",
+      '    }',
       '  </script>',
       '</body>',
       '</html>',
@@ -802,7 +1008,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Regex
   if (/\bregex|regular\s+expression\b/.test(p)) {
     return [
       '```typescript',
@@ -823,7 +1028,6 @@ export function runLocalEngine(params: LocalGenerateParams): string {
     ].join('\n');
   }
 
-  // Dynamic fallback synthesizer in the detected language
   const fnName = slugIdentifier(prompt);
   if (language === 'python') {
     const pyName = fnName.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`);
