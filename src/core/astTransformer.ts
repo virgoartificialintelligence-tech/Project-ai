@@ -1,0 +1,342 @@
+import ts from 'typescript';
+
+export interface AstTransformResult {
+  code: string;
+  changes: string[];
+}
+
+export function astAutoFix(code: string): AstTransformResult {
+  const changes: string[] = [];
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+
+  const transformer: ts.TransformerFactory<ts.SourceFile> = (context) => {
+    const visit: ts.Visitor = (node) => {
+      // var -> let
+      if (ts.isVariableDeclarationList(node) && (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0) {
+        changes.push('Replaced `var` with block-scoped `let`');
+        const visited = ts.visitEachChild(node, visit, context);
+        return context.factory.createVariableDeclarationList(visited.declarations, ts.NodeFlags.Let);
+      }
+
+      // == / != -> === / !==
+      if (ts.isBinaryExpression(node)) {
+        const op = node.operatorToken.kind;
+        if (op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
+          const isNullCheck =
+            node.right.kind === ts.SyntaxKind.NullKeyword ||
+            node.left.kind === ts.SyntaxKind.NullKeyword;
+          if (!isNullCheck) {
+            const nextOp =
+              op === ts.SyntaxKind.EqualsEqualsToken
+                ? ts.SyntaxKind.EqualsEqualsEqualsToken
+                : ts.SyntaxKind.ExclamationEqualsEqualsToken;
+            changes.push(
+              op === ts.SyntaxKind.EqualsEqualsToken
+                ? 'Replaced loose `==` with strict `===`'
+                : 'Replaced loose `!=` with strict `!==`'
+            );
+            const left = ts.visitNode(node.left, visit) as ts.Expression;
+            const right = ts.visitNode(node.right, visit) as ts.Expression;
+            return context.factory.createBinaryExpression(left, context.factory.createToken(nextOp), right);
+          }
+        }
+
+        // <= arr.length -> < arr.length
+        if (
+          op === ts.SyntaxKind.LessThanEqualsToken &&
+          ts.isPropertyAccessExpression(node.right) &&
+          node.right.name.text === 'length'
+        ) {
+          changes.push('Fixed off-by-one `<= .length` to `< .length`');
+          const left = ts.visitNode(node.left, visit) as ts.Expression;
+          const right = ts.visitNode(node.right, visit) as ts.Expression;
+          return context.factory.createBinaryExpression(
+            left,
+            context.factory.createToken(ts.SyntaxKind.LessThanToken),
+            right
+          );
+        }
+
+        // elem.innerHTML = x -> elem.textContent = x
+        if (
+          op === ts.SyntaxKind.EqualsToken &&
+          ts.isPropertyAccessExpression(node.left) &&
+          node.left.name.text === 'innerHTML'
+        ) {
+          changes.push('Replaced unsafe `.innerHTML` assignment with `.textContent`');
+          const safeLeft = context.factory.createPropertyAccessExpression(
+            node.left.expression,
+            'textContent'
+          );
+          const right = ts.visitNode(node.right, visit) as ts.Expression;
+          return context.factory.createBinaryExpression(
+            safeLeft,
+            context.factory.createToken(ts.SyntaxKind.EqualsToken),
+            right
+          );
+        }
+      }
+
+      return ts.visitEachChild(node, visit, context);
+    };
+
+    return (sf) => ts.visitNode(sf, visit) as ts.SourceFile;
+  };
+
+  const result = ts.transform(sourceFile, [transformer]);
+  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  let output = printer.printFile(result.transformed[0]);
+  result.dispose();
+
+  // Fix unawaited fetch calls if any
+  if (/=\s*fetch\s*\(/.test(output) && !/await\s+fetch\s*\(/.test(output)) {
+    output = output.replace(/=\s*fetch\s*\(/g, '= await fetch(');
+    changes.push('Added missing `await` on `fetch()`');
+  }
+
+  return { code: output.trimEnd(), changes: [...new Set(changes)] };
+}
+
+export function astAddErrorHandling(code: string): AstTransformResult {
+  const changes: string[] = [];
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const f = ts.factory;
+
+  const transformer: ts.TransformerFactory<ts.SourceFile> = (context) => {
+    const wrapBlock = (block: ts.Block, fnName: string): ts.Block => {
+      if (block.statements.length === 1 && ts.isTryStatement(block.statements[0])) {
+        return block;
+      }
+      changes.push(`Wrapped \`${fnName}\` body in try/catch boundary`);
+      const errParam = f.createVariableDeclaration(f.createIdentifier('error'));
+      const catchClause = f.createCatchClause(
+        errParam,
+        f.createBlock(
+          [
+            f.createThrowStatement(
+              f.createNewExpression(f.createIdentifier('Error'), undefined, [
+                f.createTemplateExpression(f.createTemplateHead(`${fnName} failed: `), [
+                  f.createTemplateSpan(
+                    f.createConditionalExpression(
+                      f.createBinaryExpression(
+                        f.createIdentifier('error'),
+                        f.createToken(ts.SyntaxKind.InstanceOfKeyword),
+                        f.createIdentifier('Error')
+                      ),
+                      f.createToken(ts.SyntaxKind.QuestionToken),
+                      f.createPropertyAccessExpression(f.createIdentifier('error'), 'message'),
+                      f.createToken(ts.SyntaxKind.ColonToken),
+                      f.createCallExpression(f.createIdentifier('String'), undefined, [
+                        f.createIdentifier('error'),
+                      ])
+                    ),
+                    f.createTemplateTail('')
+                  ),
+                ]),
+              ])
+            ),
+          ],
+          true
+        )
+      );
+      return f.createBlock([f.createTryStatement(block, catchClause, undefined)], true);
+    };
+
+    const visit: ts.Visitor = (node) => {
+      if (ts.isFunctionDeclaration(node) && node.body) {
+        const name = node.name?.text ?? 'anonymous';
+        return f.updateFunctionDeclaration(
+          node,
+          node.modifiers,
+          node.asteriskToken,
+          node.name,
+          node.typeParameters,
+          node.parameters,
+          node.type,
+          wrapBlock(node.body, name)
+        );
+      }
+      if (ts.isMethodDeclaration(node) && node.body) {
+        const name = node.name.getText(sourceFile);
+        return f.updateMethodDeclaration(
+          node,
+          node.modifiers,
+          node.asteriskToken,
+          node.name,
+          node.questionToken,
+          node.typeParameters,
+          node.parameters,
+          node.type,
+          wrapBlock(node.body, name)
+        );
+      }
+      return ts.visitEachChild(node, visit, context);
+    };
+
+    return (sf) => ts.visitNode(sf, visit) as ts.SourceFile;
+  };
+
+  const result = ts.transform(sourceFile, [transformer]);
+  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  const output = printer.printFile(result.transformed[0]);
+  result.dispose();
+
+  return { code: output.trimEnd(), changes };
+}
+
+export function astMakeAsync(code: string): AstTransformResult {
+  const changes: string[] = [];
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const f = ts.factory;
+
+  const transformer: ts.TransformerFactory<ts.SourceFile> = (context) => {
+    const visit: ts.Visitor = (node) => {
+      if (ts.isFunctionDeclaration(node) && node.body) {
+        const hasAsync = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+        if (!hasAsync) {
+          changes.push(`Converted \`${node.name?.text ?? 'function'}\` to async`);
+          const nextMods = [...(node.modifiers ?? []), f.createModifier(ts.SyntaxKind.AsyncKeyword)];
+          const nextType =
+            node.type && !node.type.getText(sourceFile).startsWith('Promise<')
+              ? f.createTypeReferenceNode('Promise', [node.type])
+              : node.type;
+          return f.updateFunctionDeclaration(
+            node,
+            nextMods,
+            node.asteriskToken,
+            node.name,
+            node.typeParameters,
+            node.parameters,
+            nextType,
+            node.body
+          );
+        }
+      }
+      return ts.visitEachChild(node, visit, context);
+    };
+    return (sf) => ts.visitNode(sf, visit) as ts.SourceFile;
+  };
+
+  const result = ts.transform(sourceFile, [transformer]);
+  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
+  const output = printer.printFile(result.transformed[0]);
+  result.dispose();
+
+  return { code: output.trimEnd(), changes };
+}
+
+export function astAddMemoization(code: string): AstTransformResult {
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const fnNames: string[] = [];
+
+  ts.forEachChild(sourceFile, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      fnNames.push(node.name.text);
+    }
+  });
+
+  const target = fnNames[0];
+  if (!target) {
+    return { code, changes: [] };
+  }
+
+  const memoWrapper = [
+    '',
+    `export function memoize<TArgs extends unknown[], TResult>(fn: (...args: TArgs) => TResult) {`,
+    `  const cache = new Map<string, TResult>();`,
+    `  return (...args: TArgs): TResult => {`,
+    `    const key = JSON.stringify(args);`,
+    `    if (cache.has(key)) return cache.get(key)!;`,
+    `    const val = fn(...args);`,
+    `    cache.set(key, val);`,
+    `    return val;`,
+    `  };`,
+    `}`,
+    '',
+    `export const memoized_${target} = memoize(${target});`,
+  ].join('\n');
+
+  return {
+    code: `${code.trimEnd()}\n${memoWrapper}`,
+    changes: [`Added generic Map memoization wrapper \`memoized_${target}\``],
+  };
+}
+
+export function astConvertJsTsToPython(code: string): AstTransformResult {
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let indentLevel = 0;
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line || line === '{') continue;
+    if (line.startsWith('}')) {
+      indentLevel = Math.max(0, indentLevel - 1);
+      if (line.includes('else')) {
+        out.push(`${'    '.repeat(indentLevel)}else:`);
+        indentLevel++;
+      }
+      continue;
+    }
+
+    // Comments
+    if (line.startsWith('//')) {
+      out.push(`${'    '.repeat(indentLevel)}# ${line.slice(2).trim()}`);
+      continue;
+    }
+
+    // Remove trailing semicolons & braces
+    const opensBlock = line.endsWith('{');
+    line = line.replace(/\{$/, '').replace(/;$/, '').trim();
+
+    // Skip TS interfaces/types
+    if (/^(export\s+)?(interface|type)\s+/.test(line)) {
+      if (opensBlock) indentLevel++;
+      continue;
+    }
+
+    line = line.replace(/^export\s+(default\s+)?/, '');
+    line = line.replace(/^(const|let|var)\s+/, '');
+    line = line.replace(/\bconsole\.log\s*\(/g, 'print(');
+    line = line.replace(/\b===\b|==/g, '==');
+    line = line.replace(/\b!==\b|!=/g, '!=');
+    line = line.replace(/\btrue\b/g, 'True').replace(/\bfalse\b/g, 'False').replace(/\bnull\b|\bundefined\b/g, 'None');
+    line = line.replace(/&&/g, ' and ').replace(/\|\|/g, ' or ');
+    line = line.replace(/Math\.floor\(([^)]+)\)/g, 'int($1)');
+
+    // Function declaration
+    const fnMatch = line.match(/^(?:async\s+)?function\s+([a-zA-Z_$][\w$]*)(?:<[^>]+>)?\s*\(([^)]*)\)(?:\s*:\s*[^)]+)?$/);
+    if (fnMatch) {
+      const cleanParams = fnMatch[2]
+        .split(',')
+        .map((p) => p.trim().split(':')[0].trim())
+        .filter(Boolean)
+        .join(', ');
+      out.push(`${'    '.repeat(indentLevel)}def ${fnMatch[1]}(${cleanParams}):`);
+      if (opensBlock) indentLevel++;
+      continue;
+    }
+
+    // If / Elif / While
+    const ifMatch = line.match(/^if\s*\((.+)\)$/);
+    if (ifMatch) {
+      out.push(`${'    '.repeat(indentLevel)}if ${ifMatch[1]}:`);
+      if (opensBlock) indentLevel++;
+      continue;
+    }
+    const whileMatch = line.match(/^while\s*\((.+)\)$/);
+    if (whileMatch) {
+      out.push(`${'    '.repeat(indentLevel)}while ${whileMatch[1]}:`);
+      if (opensBlock) indentLevel++;
+      continue;
+    }
+
+    out.push(`${'    '.repeat(indentLevel)}${line}${opensBlock ? ':' : ''}`);
+    if (opensBlock) indentLevel++;
+  }
+
+  return {
+    code: out.join('\n'),
+    changes: ['Transpiled JS/TS syntax to Python'],
+  };
+}

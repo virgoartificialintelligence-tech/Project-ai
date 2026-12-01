@@ -212,4 +212,64 @@ describe('runCodeOnlyAI end-to-end (local engine)', () => {
     expect(res.files).toHaveLength(0);
     expect(res.rawCode).toContain('ERR_CODE_ONLY_POLICY');
   });
+
+  it('synthesizes custom classes, SQL schemas, and REST APIs compositionally', async () => {
+    const classRes = await runCodeOnlyAI({
+      prompt: 'Create a BankAccount class in TypeScript with deposit, withdraw, and getBalance',
+    });
+    expect(classRes.allowed).toBe(true);
+    expect(classRes.rawCode).toContain('export class BankAccount');
+    expect(classRes.rawCode).toContain('deposit(');
+    expect(classRes.rawCode).toContain('withdraw(');
+    expect(classRes.rawCode).toContain('getBalance(');
+    expect(classRes.intelligence?.intent).toContain('class_synthesis(BankAccount)');
+
+    const sqlRes = await runCodeOnlyAI({
+      prompt: 'Create a SQL schema for users, orders, and products',
+    });
+    expect(sqlRes.allowed).toBe(true);
+    expect(sqlRes.rawCode).toContain('CREATE TABLE IF NOT EXISTS users');
+    expect(sqlRes.rawCode).toContain('REFERENCES users(id)');
+    expect(sqlRes.rawCode).toContain('REFERENCES products(id)');
+
+    const apiRes = await runCodeOnlyAI({
+      prompt: 'Build an Express REST API for books',
+    });
+    expect(apiRes.allowed).toBe(true);
+    expect(apiRes.rawCode).toContain('/api/books');
+    expect(apiRes.rawCode).toContain('export interface Book');
+  });
+
+  it('performs AST follow-up transformations (try/catch, memoize, JS->Python)', async () => {
+    const baseCode = 'export function compute(x: number): number {\n  return x * 2;\n}';
+
+    const tryRes = await runCodeOnlyAI({
+      prompt: 'Add error handling with try/catch',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: baseCode,
+    });
+    expect(tryRes.allowed).toBe(true);
+    expect(tryRes.rawCode).toContain('try {');
+    expect(tryRes.rawCode).toContain('catch (error)');
+
+    const memoRes = await runCodeOnlyAI({
+      prompt: 'Add memoization cache',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: baseCode,
+    });
+    expect(memoRes.allowed).toBe(true);
+    expect(memoRes.rawCode).toContain('memoized_compute');
+
+    const pyRes = await runCodeOnlyAI({
+      prompt: 'Convert to Python',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: baseCode,
+    });
+    expect(pyRes.allowed).toBe(true);
+    expect(pyRes.primaryLanguage).toBe('python');
+    expect(pyRes.rawCode).toContain('def compute(x):');
+  });
 });

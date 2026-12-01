@@ -1,5 +1,12 @@
 import { analyzeCode } from './analyzer.js';
+import { synthesizeCompositionalCode, tryFollowUpIntelligence } from './intelligence.js';
 import type { StrictnessMode, TaskMode } from './types.js';
+
+export interface LocalEngineResult {
+  rawOutput: string;
+  intent: string;
+  steps: string[];
+}
 
 interface LocalGenerateParams {
   prompt: string;
@@ -255,6 +262,34 @@ function slugIdentifier(prompt: string): string {
   return selected
     .map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1)))
     .join('');
+}
+
+export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngineResult {
+  const { prompt, mode, strictness, language, activeCode } = params;
+
+  if (activeCode && activeCode.trim()) {
+    const followUp = tryFollowUpIntelligence({
+      prompt,
+      mode,
+      strictness,
+      language,
+      activeCode,
+    });
+    if (followUp) return followUp;
+  }
+
+  // Compositional synthesis before static blueprints
+  if (mode === 'generate') {
+    const composed = synthesizeCompositionalCode({ prompt, language });
+    if (composed) return composed;
+  }
+
+  const rawOutput = runLocalEngine(params);
+  return {
+    rawOutput,
+    intent: activeCode?.trim() ? `active_code_${mode}` : `template_${mode}`,
+    steps: [`Mode: ${mode}`, `Language: ${language}`],
+  };
 }
 
 export function runLocalEngine(params: LocalGenerateParams): string {

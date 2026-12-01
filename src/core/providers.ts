@@ -1,4 +1,4 @@
-import { runLocalEngine } from './localEngine.js';
+import { runLocalEngineWithTrace } from './localEngine.js';
 import { buildSystemPrompt } from './prompts.js';
 import type { ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './types.js';
 
@@ -18,6 +18,8 @@ export interface ProviderCallParams {
 export interface ProviderCallResult {
   rawOutput: string;
   modelUsed: string;
+  intent?: string;
+  steps?: string[];
 }
 
 export const DEFAULT_MODELS: Record<ProviderType, string> = {
@@ -39,14 +41,19 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   const modelUsed = params.model?.trim() || DEFAULT_MODELS[provider];
 
   if (provider === 'local') {
-    const rawOutput = runLocalEngine({
+    const localResult = runLocalEngineWithTrace({
       prompt: params.prompt,
       mode: params.mode,
       strictness: params.strictness,
       language: params.language,
       activeCode: params.activeCode,
     });
-    return { rawOutput, modelUsed };
+    return {
+      rawOutput: localResult.rawOutput,
+      modelUsed,
+      intent: localResult.intent,
+      steps: localResult.steps,
+    };
   }
 
   const systemPrompt = buildSystemPrompt({
