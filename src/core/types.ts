@@ -74,6 +74,11 @@ export interface GenerateResponse {
   primaryLanguage: string;
   refusal?: string;
   analysis?: CodeAnalysis;
+  intelligence?: {
+    intent: string;
+    steps: string[];
+    healedIssues: number;
+  };
   metrics: {
     durationMs: number;
     linesGenerated: number;

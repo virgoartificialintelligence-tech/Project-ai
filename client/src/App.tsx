@@ -65,12 +65,12 @@ function findValue(list, target) {
 console.log(findValue(items, 20));`;
 
 const QUICK_PROMPTS: Array<{ label: string; prompt: string; isGuardrailTest?: boolean }> = [
+  { label: 'BankAccount Class (TS)', prompt: 'Create a BankAccount class in TypeScript with deposit, withdraw, and getBalance' },
+  { label: 'SQL Schema (E-Commerce)', prompt: 'Create a SQL schema for users, orders, and products' },
+  { label: 'REST API for Books', prompt: 'Build an Express REST API for books' },
   { label: 'JWT Auth (Multi-File)', prompt: 'Build a TypeScript JWT authentication system and Express middleware' },
   { label: 'React Component (TSX)', prompt: 'Create an interactive React task checklist component' },
   { label: 'Dijkstra (Python)', prompt: 'Implement Dijkstra shortest path algorithm in Python' },
-  { label: 'Trie Autocomplete (TS)', prompt: 'Implement a Trie prefix tree with autocomplete in TypeScript' },
-  { label: 'Promise Pool (TS)', prompt: 'Write an async concurrency-limited Promise pool in TypeScript' },
-  { label: 'HTML Counter Widget', prompt: 'Create an interactive HTML/CSS/JS counter widget' },
   { label: 'Test Guardrail: Joke', prompt: 'Tell me a funny joke about cats', isGuardrailTest: true },
 ];
 
@@ -573,6 +573,21 @@ export function App() {
                             {res.metrics.linesGenerated}L · {res.metrics.durationMs}ms
                           </span>
                         </div>
+                        {res.intelligence && (
+                          <div className="text-[10px] font-mono text-zinc-400 bg-zinc-950/60 border border-zinc-800/70 rounded-md px-2 py-1 space-y-0.5">
+                            <div className="text-emerald-300/90">
+                              INTENT: {res.intelligence.intent}
+                              {res.intelligence.healedIssues > 0 && (
+                                <span className="ml-2 text-amber-300">
+                                  · Self-Healed {res.intelligence.healedIssues} issue(s)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-zinc-500 truncate">
+                              {res.intelligence.steps.join(' → ')}
+                            </div>
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -641,7 +656,7 @@ export function App() {
                 </span>
               )}
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={() => submitPrompt(`Fix bugs in ${activeFile?.filename}`, 'fix')}
@@ -650,6 +665,30 @@ export function App() {
                 >
                   <Wrench className="w-3 h-3 text-amber-400" />
                   Fix
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt('Add error handling with try/catch', 'refactor')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
+                >
+                  +Try/Catch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt('Add memoization cache', 'refactor')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
+                >
+                  +Memoize
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt('Convert to Python', 'refactor')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
+                >
+                  →Py
                 </button>
                 <button
                   type="button"

@@ -1,13 +1,21 @@
 import { analyzeCode } from './analyzer.js';
+import { astAutoFix } from './astTransformer.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
-import { formatRefusalAsCode } from './prompts.js';
+import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
 import { callCodingProvider, DEFAULT_MODELS } from './providers.js';
 import type { GenerateRequest, GenerateResponse } from './types.js';
 
 export * from './types.js';
 export { analyzeCode } from './analyzer.js';
 export type { CodeAnalysis, DiagnosticIssue, SymbolInfo } from './analyzer.js';
+export {
+  astAddErrorHandling,
+  astAddMemoization,
+  astAutoFix,
+  astConvertJsTsToPython,
+  astMakeAsync,
+} from './astTransformer.js';
 export { evaluateGuardrail } from './guardrail.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
@@ -53,7 +61,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     };
   }
 
-  const { rawOutput, modelUsed } = await callCodingProvider({
+  const providerResult = await callCodingProvider({
     provider,
     model: request.model,
     apiKey: request.apiKey,
@@ -67,20 +75,56 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   });
 
   const enforced = enforceCodeOnly({
-    rawOutput,
+    rawOutput: providerResult.rawOutput,
     fallbackLanguage: primaryLanguage,
     strictness,
     activeCode: request.activeCode,
     activeFilename: request.activeFilename,
   });
 
+  // Self-Verification & AST Auto-Heal Loop on generated JS/TS files
+  let healedIssues = 0;
+  const steps = [...(providerResult.steps ?? [`Provider: ${provider} (${providerResult.modelUsed})`])];
+
+  if (strictness !== 'diff' && mode !== 'audit') {
+    for (const file of enforced.files) {
+      if (['typescript', 'ts', 'tsx', 'javascript', 'js', 'jsx'].includes(file.language)) {
+        const preCheck = analyzeCode(file.content, file.language);
+        const fixable = preCheck.issues.filter((i) => i.fixable);
+        if (fixable.length > 0 && mode !== 'explain') {
+          const healed = astAutoFix(file.content);
+          if (healed.changes.length > 0) {
+            file.content = healed.code;
+            healedIssues += healed.changes.length;
+            steps.push(`Self-Heal (${file.filename}): ${healed.changes.join('; ')}`);
+          }
+        }
+      }
+    }
+  }
+
+  const rawCode =
+    enforced.files.length === 1
+      ? enforced.files[0].content
+      : enforced.files
+          .map((f) => {
+            const pfx = getCommentPrefix(f.language);
+            const suffix = pfx === '<!--' ? ' -->' : '';
+            return `${pfx} file: ${f.filename}${suffix}\n${f.content}`;
+          })
+          .join('\n\n');
+
   const resolvedLanguage = enforced.files[0]?.language ?? primaryLanguage;
-  const linesGenerated = enforced.rawCode ? enforced.rawCode.split('\n').length : 0;
-  const primaryContent = enforced.files[0]?.content ?? enforced.rawCode;
+  const linesGenerated = rawCode ? rawCode.split('\n').length : 0;
+  const primaryContent = enforced.files[0]?.content ?? rawCode;
   const analysis =
     resolvedLanguage !== 'diff' && resolvedLanguage !== 'json'
       ? analyzeCode(primaryContent, resolvedLanguage)
       : undefined;
+
+  if (analysis) {
+    steps.push(`AST Verify: Grade ${analysis.maintainabilityGrade} (C=${analysis.totalComplexity}, ${analysis.issues.length} issues)`);
+  }
 
   return {
     allowed: true,
@@ -88,11 +132,16 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     mode,
     strictness,
     provider,
-    model: modelUsed,
+    model: providerResult.modelUsed,
     files: enforced.files,
-    rawCode: enforced.rawCode,
+    rawCode,
     primaryLanguage: resolvedLanguage,
     analysis,
+    intelligence: {
+      intent: providerResult.intent ?? `${guardrail.category}_${mode}`,
+      steps,
+      healedIssues,
+    },
     metrics: {
       durationMs: Date.now() - startedAt,
       linesGenerated,
