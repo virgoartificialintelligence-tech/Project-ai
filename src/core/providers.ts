@@ -1,6 +1,6 @@
 import { runLocalEngineWithTrace } from './localEngine.js';
 import { buildSystemPrompt } from './prompts.js';
-import type { ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './types.js';
+import type { CommunicationStyle, ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './types.js';
 
 export interface ProviderCallParams {
   provider: ProviderType;
@@ -10,8 +10,10 @@ export interface ProviderCallParams {
   prompt: string;
   mode: TaskMode;
   strictness: StrictnessMode;
+  communicationStyle?: CommunicationStyle;
   language: string;
   activeCode?: string;
+  activeFilename?: string;
   history?: ConversationTurn[];
 }
 
@@ -47,6 +49,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       strictness: params.strictness,
       language: params.language,
       activeCode: params.activeCode,
+      activeFilename: params.activeFilename,
     });
     return {
       rawOutput: localResult.rawOutput,
@@ -60,6 +63,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     mode: params.mode,
     strictness: params.strictness,
     language: params.language,
+    communicationStyle: params.communicationStyle,
   });
   const userMessage = buildUserMessage(params.prompt, params.activeCode, params.language);
 

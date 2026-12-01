@@ -36,6 +36,7 @@ const LANGUAGE_MAP: Array<{ lang: string; patterns: RegExp[] }> = [
 ];
 
 const CODING_SIGNALS: Array<{ category: GuardrailCategory; pattern: RegExp; label: string }> = [
+  { category: 'dev_comms', pattern: /\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i, label: 'dev_comms' },
   { category: 'security_audit', pattern: /\b(audit|security\s*scan|vulnerabilit(y|ies)|xss|sql\s*injection|complexity|static\s*analysis|lint|review\s+(this|the)\s+code)\b/i, label: 'security_audit' },
   { category: 'debugging', pattern: /\b(fix|debug|bug|error|exception|traceback|stack\s*trace|broken|crash|undefined\s+is\s+not|typeerror|syntaxerror|referenceerror|segfault|failing)\b/i, label: 'debugging' },
   { category: 'testing', pattern: /\b(unit\s*test|test\s*case|tests?|vitest|jest|pytest|mocha|assert|mock|stub|tdd|coverage)\b/i, label: 'testing' },
@@ -44,7 +45,7 @@ const CODING_SIGNALS: Array<{ category: GuardrailCategory; pattern: RegExp; labe
   { category: 'database_sql', pattern: /\b(sql|query|queries|schema|migration|table|index|foreign\s+key|postgres|mysql|sqlite|mongodb|prisma|drizzle|orm|select\b|join\b)\b/i, label: 'database' },
   { category: 'devops_cli', pattern: /\b(docker|dockerfile|kubernetes|k8s|nginx|ci\/cd|github\s+actions|terraform|ansible|bash|shell|cron|systemd|makefile|cli)\b/i, label: 'devops' },
   { category: 'web_ui', pattern: /\b(react|vue|svelte|next\.?js|html|css|tailwind|component|button|form|modal|table|dashboard|navbar|hook|useeffect|usestate|dom|svg|canvas)\b/i, label: 'web_ui' },
-  { category: 'backend_api', pattern: /\b(api|rest|graphql|grpc|websocket|endpoint|route|middleware|auth|jwt|oauth|cors|rate\s*limit|express|fastapi|flask|server|crud|webhook)\b/i, label: 'backend_api' },
+  { category: 'backend_api', pattern: /\b(api|rest|graphql|grpc|websocket|webrtc|data\s*channel|chat\s+(app|server|client|system)|endpoint|route|middleware|auth|jwt|oauth|cors|rate\s*limit|express|fastapi|flask|server|crud|webhook|notification\s+(service|dispatcher))\b/i, label: 'backend_api' },
   { category: 'algorithm', pattern: /\b(algorithm|binary\s+search|quicksort|mergesort|bfs|dfs|dijkstra|trie|lru\s+cache|hash\s*map|linked\s*list|binary\s+tree|graph|dynamic\s+programming|knapsack|fibonacci|palindrome|anagram|regex|regular\s+expression|parser|lexer|rate\s*limiter|debounce|throttle|sort|search|recursion)\b/i, label: 'algorithm' },
 ];
 
@@ -72,6 +73,7 @@ export function detectLanguage(prompt: string, activeCode?: string, explicitLang
 
 export function inferTaskMode(prompt: string, explicitMode?: TaskMode): TaskMode {
   if (explicitMode) return explicitMode;
+  if (/\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i.test(prompt)) return 'comms';
   if (/\b(audit|security\s*scan|vulnerabilit(y|ies)|complexity|static\s*analysis|review\s+(this|the)\s+code)\b/i.test(prompt)) return 'audit';
   if (/\b(fix|debug|bug|error|broken|traceback|stack\s*trace|failing)\b/i.test(prompt)) return 'fix';
   if (/\b(test|unit\s*test|pytest|vitest|jest|spec)\b/i.test(prompt)) return 'tests';

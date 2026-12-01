@@ -21,7 +21,7 @@ export default function handler(req: any, res: any) {
     const code = String(body.code ?? '');
     const transpiled = ts.transpileModule(code, {
       compilerOptions: {
-        module: ts.ModuleKind.None,
+        module: ts.ModuleKind.ESNext,
         target: ts.ScriptTarget.ES2022,
         jsx: ts.JsxEmit.React,
         removeComments: false,

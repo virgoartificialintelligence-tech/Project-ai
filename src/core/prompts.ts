@@ -1,18 +1,21 @@
-import type { StrictnessMode, TaskMode } from './types.js';
+import type { CommunicationStyle, StrictnessMode, TaskMode } from './types.js';
 
 export function buildSystemPrompt(params: {
   mode: TaskMode;
   strictness: StrictnessMode;
   language: string;
+  communicationStyle?: CommunicationStyle;
 }): string {
-  const { mode, strictness, language } = params;
+  const { mode, strictness, language, communicationStyle = 'strict' } = params;
 
   const strictnessDirective =
-    strictness === 'pure'
-      ? 'OUTPUT ZERO PROSE. Do NOT include greetings, introductions, summaries, markdown explanations, or closing remarks. Output ONLY fenced code blocks (with optional filename comment on the first line like `// file: path/to/file.ext`).'
-      : strictness === 'comments'
-        ? 'OUTPUT ZERO CONVERSATIONAL PROSE outside code blocks. Put any concise technical notes strictly inside valid inline code comments within the fenced code block.'
-        : 'OUTPUT ONLY A UNIFIED DIFF (`diff` fenced code block) showing the exact line-level changes. Zero conversational prose.';
+    communicationStyle === 'pair'
+      ? 'PAIR PROGRAMMER MODE: Output a concise, high-signal 2–4 sentence engineering summary (architecture choices, tradeoffs, or a clarifying question if ambiguous) BEFORE the fenced code block(s). Keep the fenced code blocks clean and runnable.'
+      : strictness === 'pure'
+        ? 'OUTPUT ZERO PROSE. Do NOT include greetings, introductions, summaries, markdown explanations, or closing remarks. Output ONLY fenced code blocks (with optional filename comment on the first line like `// file: path/to/file.ext`).'
+        : strictness === 'comments'
+          ? 'OUTPUT ZERO CONVERSATIONAL PROSE outside code blocks. Put any concise technical notes strictly inside valid inline code comments within the fenced code block.'
+          : 'OUTPUT ONLY A UNIFIED DIFF (`diff` fenced code block) showing the exact line-level changes. Zero conversational prose.';
 
   const modeDirective: Record<TaskMode, string> = {
     generate: 'Task: Write complete, production-grade, runnable code solving the user specification.',
@@ -21,6 +24,7 @@ export function buildSystemPrompt(params: {
     tests: 'Task: Write thorough, runnable unit tests covering normal cases, edge cases, and failure modes.',
     explain: 'Task: Return the input code annotated with concise, accurate inline technical comments explaining logic and complexity.',
     audit: 'Task: Perform a security, bug, and complexity audit of the provided code. Output ONLY a JSON audit report (`json` fenced block) or annotated code with `// AUDIT:` comments. Zero prose.',
+    comms: 'Task: Draft crisp software engineering communication (PR description, conventional commit message, Slack engineering update, code review, or API docs) grounded in the provided code, inside a `markdown` or `text` fenced block.',
   };
 
   const langDirective =

@@ -8,6 +8,9 @@ import {
   Eye,
   FileCode2,
   FlaskConical,
+  MessageSquare,
+  Mic,
+  MicOff,
   Play,
   Send,
   Settings2,
@@ -16,11 +19,14 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Volume2,
+  VolumeX,
   Wrench,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CodeAnalysis } from '../../src/core/analyzer';
 import type {
+  CommunicationStyle,
   GeneratedFile,
   GenerateResponse,
   GuardrailResult,
@@ -39,6 +45,17 @@ interface StreamEntry {
   response?: GenerateResponse;
   error?: string;
   timestamp: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 const DEFAULT_MODELS: Record<ProviderType, string> = {
@@ -64,13 +81,13 @@ function findValue(list, target) {
 
 console.log(findValue(items, 20));`;
 
-const QUICK_PROMPTS: Array<{ label: string; prompt: string; isGuardrailTest?: boolean }> = [
+const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: TaskMode; isGuardrailTest?: boolean }> = [
   { label: 'BankAccount Class (TS)', prompt: 'Create a BankAccount class in TypeScript with deposit, withdraw, and getBalance' },
+  { label: 'WebSocket Chat (TS)', prompt: 'Build a WebSocket chat server and client in TypeScript' },
   { label: 'SQL Schema (E-Commerce)', prompt: 'Create a SQL schema for users, orders, and products' },
   { label: 'REST API for Books', prompt: 'Build an Express REST API for books' },
-  { label: 'JWT Auth (Multi-File)', prompt: 'Build a TypeScript JWT authentication system and Express middleware' },
+  { label: 'PR Description', prompt: 'Write a PR description for this code', mode: 'comms' },
   { label: 'React Component (TSX)', prompt: 'Create an interactive React task checklist component' },
-  { label: 'Dijkstra (Python)', prompt: 'Implement Dijkstra shortest path algorithm in Python' },
   { label: 'Test Guardrail: Joke', prompt: 'Tell me a funny joke about cats', isGuardrailTest: true },
 ];
 
@@ -81,6 +98,7 @@ const MODE_OPTIONS: Array<{ id: TaskMode; label: string }> = [
   { id: 'tests', label: 'Tests' },
   { id: 'explain', label: 'Annotate' },
   { id: 'audit', label: 'Audit' },
+  { id: 'comms', label: 'Comms' },
 ];
 
 const STRICTNESS_OPTIONS: Array<{ id: StrictnessMode; label: string }> = [
@@ -121,6 +139,7 @@ export function App() {
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<TaskMode>('generate');
   const [strictness, setStrictness] = useState<StrictnessMode>('pure');
+  const [communicationStyle, setCommunicationStyle] = useState<CommunicationStyle>('pair');
   const [language, setLanguage] = useState('auto');
   const [useActiveContext, setUseActiveContext] = useState(false);
   const [mobileTab, setMobileTab] = useState<'terminal' | 'studio'>('terminal');
@@ -131,6 +150,12 @@ export function App() {
   const [stream, setStream] = useState<StreamEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [liveGuardrail, setLiveGuardrail] = useState<GuardrailResult | null>(null);
+
+  // Voice Input & Audio Output State
+  const [listening, setListening] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const [files, setFiles] = useState<GeneratedFile[]>([
     {
@@ -173,6 +198,54 @@ export function App() {
 
   const activeFile = files[activeFileIdx] ?? files[0];
 
+  const speakText = (text: string, id: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    if (speakingId === id) {
+      setSpeakingId(null);
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.03;
+    utterance.onend = () => setSpeakingId(null);
+    utterance.onerror = () => setSpeakingId(null);
+    setSpeakingId(id);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const toggleVoiceInput = () => {
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      alert('Voice dictation requires a browser supporting the Web Speech API (Chrome, Edge, or Safari).');
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((r) => r[0]?.transcript ?? '')
+        .join(' ')
+        .trim();
+      if (transcript) setPrompt(transcript);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
   // Live Guardrail pre-check as user types
   useEffect(() => {
     const trimmed = prompt.trim();
@@ -204,7 +277,7 @@ export function App() {
 
   // Live AST inspection on active file
   useEffect(() => {
-    if (!activeFile || activeFile.language === 'diff' || activeFile.language === 'json') {
+    if (!activeFile || ['diff', 'json', 'markdown', 'md', 'text', 'txt'].includes(activeFile.language)) {
       setAstAnalysis(null);
       return;
     }
@@ -265,6 +338,7 @@ export function App() {
           prompt: text,
           mode: effectiveMode,
           strictness,
+          communicationStyle,
           language,
           activeCode: shouldIncludeCode ? activeFile?.content : undefined,
           activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
@@ -292,7 +366,12 @@ export function App() {
         setEditable(false);
         setSandboxResult(null);
         if (response.analysis) setAstAnalysis(response.analysis);
+        if (autoSpeak && response.communication?.spokenSummary) {
+          speakText(response.communication.spokenSummary, entryId);
+        }
         setMobileTab('studio');
+      } else if (autoSpeak && !response.allowed) {
+        speakText(`Blocked. ${response.refusal ?? 'Non-coding request rejected.'}`, entryId);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Request failed';
@@ -369,11 +448,11 @@ export function App() {
               <span className="text-sm font-bold tracking-tight font-mono">CODEONLY // AI</span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                STRICT
+                {communicationStyle === 'pair' ? 'PAIR + STRICT' : 'STRICT'}
               </span>
             </div>
             <p className="hidden sm:block text-[11px] text-zinc-500">
-              AST-analyzed coding engine. Zero prose. Non-coding queries blocked.
+              AST-analyzed coding engine with Pair Chat, Voice I/O, Dev Comms & non-coding guardrail.
             </p>
           </div>
         </div>
@@ -397,6 +476,34 @@ export function App() {
           </div>
 
           <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+            <button
+              type="button"
+              onClick={() => setCommunicationStyle('pair')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
+                communicationStyle === 'pair'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              title="Pair Programmer mode: explains tradeoffs, asks clarifying questions, and writes code"
+            >
+              <MessageSquare className="w-3 h-3" />
+              Pair Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setCommunicationStyle('strict')}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
+                communicationStyle === 'strict'
+                  ? 'bg-zinc-800 text-emerald-300 border border-emerald-500/30'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              title="Pure code output with zero prose"
+            >
+              Strict Code
+            </button>
+          </div>
+
+          <div className="hidden xl:flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
             {STRICTNESS_OPTIONS.map((s) => (
               <button
                 key={s.id}
@@ -425,6 +532,22 @@ export function App() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (autoSpeak && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+              setAutoSpeak((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-mono transition ${
+              autoSpeak
+                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400'
+            }`}
+            title="Toggle automatic voice readout"
+          >
+            {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+          </button>
 
           <button
             type="button"
@@ -476,7 +599,7 @@ export function App() {
           <div className="px-3.5 py-2.5 border-b border-zinc-900 bg-zinc-900/20">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                Blueprints & Guardrail Test
+                Blueprints, Comms & Guardrail Test
               </span>
               {stream.length > 0 && (
                 <button
@@ -494,7 +617,7 @@ export function App() {
                 <button
                   key={qp.label}
                   type="button"
-                  onClick={() => submitPrompt(qp.prompt, 'generate')}
+                  onClick={() => submitPrompt(qp.prompt, qp.mode ?? 'generate')}
                   disabled={loading}
                   className={`px-2 py-1 rounded-md text-[11px] font-mono border transition ${
                     qp.isGuardrailTest
@@ -513,11 +636,12 @@ export function App() {
               <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
                 <Terminal className="w-9 h-9 text-zinc-700 mb-2.5" />
                 <h2 className="text-sm font-semibold text-zinc-200">
-                  Coding-Only Command Terminal
+                  Coding-Only & Pair Communication Terminal
                 </h2>
                 <p className="text-xs text-zinc-500 max-w-sm mt-1.5 leading-relaxed">
-                  Generate multi-file APIs, React components, graph algorithms, or load code in the
-                  Studio for AST security audits, automated bug fixes, and unit test generation.
+                  Type or speak a coding prompt. In <strong>Pair Chat</strong> mode, CodeOnly AI
+                  explains engineering tradeoffs and asks smart clarifying questions when needed
+                  while keeping generated files clean.
                 </p>
               </div>
             ) : (
@@ -552,7 +676,7 @@ export function App() {
                     )}
 
                     {res && res.allowed && (
-                      <div className="px-3.5 py-2.5 space-y-1.5">
+                      <div className="px-3.5 py-2.5 space-y-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-semibold">
                             <ShieldCheck className="w-3 h-3" />
@@ -572,7 +696,51 @@ export function App() {
                           <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] font-mono">
                             {res.metrics.linesGenerated}L · {res.metrics.durationMs}ms
                           </span>
+                          {res.communication?.spokenSummary && (
+                            <button
+                              type="button"
+                              onClick={() => speakText(res.communication!.spokenSummary, entry.id)}
+                              className={`ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition ${
+                                speakingId === entry.id
+                                  ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                              }`}
+                              title="Read summary aloud"
+                            >
+                              <Volume2 className="w-3 h-3" />
+                              {speakingId === entry.id ? 'Stop' : 'Speak'}
+                            </button>
+                          )}
                         </div>
+
+                        {res.communication && res.communication.style === 'pair' && (
+                          <div className="rounded-lg bg-cyan-950/20 border border-cyan-500/25 px-2.5 py-2 space-y-2">
+                            <div className="text-[11px] text-cyan-100/90 leading-relaxed">
+                              {res.communication.message}
+                            </div>
+                            {res.communication.clarification && (
+                              <div className="space-y-1.5 pt-1 border-t border-cyan-500/20">
+                                <div className="text-[11px] font-medium text-cyan-300">
+                                  {res.communication.clarification.question}
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {res.communication.clarification.suggestions.map((sug) => (
+                                    <button
+                                      key={sug}
+                                      type="button"
+                                      onClick={() => submitPrompt(sug, 'generate')}
+                                      disabled={loading}
+                                      className="px-2 py-1 rounded bg-cyan-500/10 hover:bg-cyan-500/25 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 transition text-left"
+                                    >
+                                      {sug}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {res.intelligence && (
                           <div className="text-[10px] font-mono text-zinc-400 bg-zinc-950/60 border border-zinc-800/70 rounded-md px-2 py-1 space-y-0.5">
                             <div className="text-emerald-300/90">
@@ -699,6 +867,30 @@ export function App() {
                   <FlaskConical className="w-3 h-3 text-cyan-400" />
                   Tests
                 </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt(`Write a PR description for ${activeFile?.filename}`, 'comms')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
+                >
+                  PR Desc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt(`Generate a conventional commit message for ${activeFile?.filename}`, 'comms')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
+                >
+                  Commit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt(`Write a Slack status update for ${activeFile?.filename}`, 'comms')}
+                  disabled={loading}
+                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
+                >
+                  Slack
+                </button>
               </div>
             </div>
 
@@ -713,9 +905,21 @@ export function App() {
                     submitPrompt();
                   }
                 }}
-                placeholder="Describe code to write, debug, audit, or test..."
+                placeholder="Type or click Mic to speak a coding, debug, comms, or test prompt..."
                 className="flex-1 resize-none rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
               />
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                title={listening ? 'Stop voice dictation' : 'Speak prompt (Voice Input)'}
+                className={`px-2.5 rounded-xl border text-xs inline-flex items-center justify-center transition ${
+                  listening
+                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                }`}
+              >
+                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
               <button
                 type="button"
                 onClick={() => submitPrompt()}

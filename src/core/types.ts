@@ -1,8 +1,10 @@
 import type { CodeAnalysis } from './analyzer.js';
 
-export type TaskMode = 'generate' | 'fix' | 'refactor' | 'tests' | 'explain' | 'audit';
+export type TaskMode = 'generate' | 'fix' | 'refactor' | 'tests' | 'explain' | 'audit' | 'comms';
 
 export type StrictnessMode = 'pure' | 'comments' | 'diff';
+
+export type CommunicationStyle = 'strict' | 'pair';
 
 export type ProviderType =
   | 'local'
@@ -21,6 +23,7 @@ export interface GenerateRequest {
   prompt: string;
   mode?: TaskMode;
   strictness?: StrictnessMode;
+  communicationStyle?: CommunicationStyle;
   language?: string;
   activeCode?: string;
   activeFilename?: string;
@@ -42,6 +45,7 @@ export type GuardrailCategory =
   | 'testing'
   | 'security_audit'
   | 'code_explanation'
+  | 'dev_comms'
   | 'follow_up_coding'
   | 'prompt_injection'
   | 'non_coding';
@@ -62,6 +66,18 @@ export interface GeneratedFile {
   content: string;
 }
 
+export interface ClarifyingQuestion {
+  question: string;
+  suggestions: string[];
+}
+
+export interface CommunicationPayload {
+  style: CommunicationStyle;
+  message: string;
+  clarification?: ClarifyingQuestion;
+  spokenSummary: string;
+}
+
 export interface GenerateResponse {
   allowed: boolean;
   guardrail: GuardrailResult;
@@ -79,6 +95,7 @@ export interface GenerateResponse {
     steps: string[];
     healedIssues: number;
   };
+  communication?: CommunicationPayload;
   metrics: {
     durationMs: number;
     linesGenerated: number;

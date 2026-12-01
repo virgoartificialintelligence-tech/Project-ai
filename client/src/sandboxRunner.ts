@@ -24,6 +24,68 @@ function detectExportedComponentName(code: string): string | null {
   return plainFn ? plainFn[1] : null;
 }
 
+function stripModuleSyntax(js: string): string {
+  return js
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*export\s+\{[^}]*\};?\s*$/gm, '')
+    .replace(/^\s*export\s+default\s+/gm, '')
+    .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, '');
+}
+
+async function runPythonInSandbox(code: string, started: number): Promise<SandboxExecutionResult> {
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body { margin: 0; padding: 12px; background: #09090b; color: #6ee7b7; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; }
+    .err { color: #fb7185; white-space: pre-wrap; }
+    .status { color: #71717a; margin-bottom: 6px; }
+    pre { margin: 0; white-space: pre-wrap; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+</head>
+<body>
+  <div id="status" class="status">Initializing Python runtime (Pyodide)...</div>
+  <pre id="out"></pre>
+  <script>
+    (async () => {
+      const statusEl = document.getElementById('status');
+      const outEl = document.getElementById('out');
+      if (typeof loadPyodide !== 'function') {
+        statusEl.className = 'err';
+        statusEl.textContent = 'Python runtime unavailable offline. Copy or download this .py file to run locally.';
+        return;
+      }
+      try {
+        const pyodide = await loadPyodide();
+        let output = '';
+        pyodide.setStdout({ batched: (msg) => { output += msg + '\\n'; } });
+        pyodide.setStderr({ batched: (msg) => { output += '[stderr] ' + msg + '\\n'; } });
+        statusEl.textContent = 'Python 3 (Pyodide) output:';
+        const result = await pyodide.runPythonAsync(${JSON.stringify(code)});
+        if (result !== undefined && result !== null) {
+          output += '=> ' + String(result);
+        }
+        outEl.textContent = output || '(executed with no stdout)';
+      } catch (err) {
+        statusEl.className = 'err';
+        statusEl.textContent = String(err);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+
+  return {
+    kind: 'html',
+    logs: [],
+    html,
+    durationMs: Math.round(performance.now() - started),
+  };
+}
+
 export async function runInBrowserSandbox(
   code: string,
   language: string
@@ -40,7 +102,10 @@ export async function runInBrowserSandbox(
     };
   }
 
-  // Live React TSX/JSX Preview in sandboxed iframe
+  if (lang === 'python' || lang === 'py') {
+    return runPythonInSandbox(code, started);
+  }
+
   if (lang === 'tsx' || lang === 'jsx') {
     const res = await fetch('/api/transpile', {
       method: 'POST',
@@ -58,9 +123,7 @@ export async function runInBrowserSandbox(
     }
     const data = (await res.json()) as { js: string };
     const compName = detectExportedComponentName(code) ?? 'App';
-    const cleanedJs = data.js
-      .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
-      .replace(/\bexport\s+(default\s+)?/g, '');
+    const cleanedJs = stripModuleSyntax(data.js);
 
     const html = `<!DOCTYPE html>
 <html>
@@ -103,7 +166,7 @@ export async function runInBrowserSandbox(
       logs: [
         {
           level: 'warn',
-          text: `In-browser sandbox supports JavaScript, TypeScript, React (TSX/JSX), and HTML. Copy or download this ${language.toUpperCase()} file to run it locally.`,
+          text: `In-browser sandbox supports JavaScript, TypeScript, Python, React (TSX/JSX), and HTML. Copy or download this ${language.toUpperCase()} file to run it locally.`,
         },
       ],
       durationMs: 0,
@@ -127,9 +190,9 @@ export async function runInBrowserSandbox(
       };
     }
     const data = (await res.json()) as { js: string };
-    jsCode = data.js.replace(/\bexport\s+(default\s+)?/g, '');
+    jsCode = stripModuleSyntax(data.js);
   } else {
-    jsCode = jsCode.replace(/\bexport\s+(default\s+)?/g, '');
+    jsCode = stripModuleSyntax(jsCode);
   }
 
   const workerScript = `

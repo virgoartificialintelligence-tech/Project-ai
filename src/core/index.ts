@@ -1,5 +1,6 @@
 import { analyzeCode } from './analyzer.js';
 import { astAutoFix } from './astTransformer.js';
+import { buildCommunicationPayload } from './communication.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
@@ -16,6 +17,12 @@ export {
   astConvertJsTsToPython,
   astMakeAsync,
 } from './astTransformer.js';
+export {
+  buildCommunicationPayload,
+  detectClarificationNeeded,
+  synthesizeDevComms,
+  synthesizeRealtimeCommsCode,
+} from './communication.js';
 export { evaluateGuardrail } from './guardrail.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
@@ -24,6 +31,7 @@ export { DEFAULT_MODELS } from './providers.js';
 export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateResponse> {
   const startedAt = Date.now();
   const strictness = request.strictness ?? 'pure';
+  const communicationStyle = request.communicationStyle ?? 'strict';
   const provider = request.provider ?? 'local';
 
   const guardrail = evaluateGuardrail({
@@ -69,8 +77,10 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     prompt: request.prompt,
     mode,
     strictness,
+    communicationStyle,
     language: primaryLanguage,
     activeCode: request.activeCode,
+    activeFilename: request.activeFilename,
     history: request.history,
   });
 
@@ -86,7 +96,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   let healedIssues = 0;
   const steps = [...(providerResult.steps ?? [`Provider: ${provider} (${providerResult.modelUsed})`])];
 
-  if (strictness !== 'diff' && mode !== 'audit') {
+  if (strictness !== 'diff' && mode !== 'audit' && mode !== 'comms') {
     for (const file of enforced.files) {
       if (['typescript', 'ts', 'tsx', 'javascript', 'js', 'jsx'].includes(file.language)) {
         const preCheck = analyzeCode(file.content, file.language);
@@ -118,13 +128,25 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   const linesGenerated = rawCode ? rawCode.split('\n').length : 0;
   const primaryContent = enforced.files[0]?.content ?? rawCode;
   const analysis =
-    resolvedLanguage !== 'diff' && resolvedLanguage !== 'json'
+    !['diff', 'json', 'markdown', 'md', 'text', 'txt'].includes(resolvedLanguage) &&
+    mode !== 'comms'
       ? analyzeCode(primaryContent, resolvedLanguage)
       : undefined;
 
   if (analysis) {
     steps.push(`AST Verify: Grade ${analysis.maintainabilityGrade} (C=${analysis.totalComplexity}, ${analysis.issues.length} issues)`);
   }
+
+  const communication = buildCommunicationPayload({
+    style: communicationStyle,
+    mode,
+    prompt: request.prompt,
+    files: enforced.files,
+    analysis,
+    healedIssues,
+    rawOutput: providerResult.rawOutput,
+    activeCode: request.activeCode,
+  });
 
   return {
     allowed: true,
@@ -142,6 +164,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
       steps,
       healedIssues,
     },
+    communication,
     metrics: {
       durationMs: Date.now() - startedAt,
       linesGenerated,
