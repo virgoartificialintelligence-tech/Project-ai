@@ -14,6 +14,7 @@ export interface ProviderCallParams {
   language: string;
   activeCode?: string;
   activeFilename?: string;
+  projectFiles?: Array<{ filename: string; language: string; content: string }>;
   history?: ConversationTurn[];
 }
 
@@ -33,9 +34,30 @@ export const DEFAULT_MODELS: Record<ProviderType, string> = {
   'openai-compatible': 'gpt-4o-mini',
 };
 
-function buildUserMessage(prompt: string, activeCode?: string, language?: string): string {
-  if (!activeCode?.trim()) return prompt;
-  return `${prompt}\n\nActive code context (${language || 'code'}):\n\`\`\`${language || ''}\n${activeCode}\n\`\`\``;
+function buildUserMessage(
+  prompt: string,
+  activeCode?: string,
+  language?: string,
+  activeFilename?: string,
+  projectFiles?: Array<{ filename: string; language: string; content: string }>
+): string {
+  const sections = [prompt];
+  if (activeCode?.trim()) {
+    sections.push(
+      `Active file (${activeFilename || language || 'code'}):\n\`\`\`${language || ''}\n${activeCode}\n\`\`\``
+    );
+  }
+  const otherFiles = (projectFiles ?? []).filter(
+    (f) => f.filename !== activeFilename && f.content.trim()
+  );
+  if (otherFiles.length > 0) {
+    const context = otherFiles
+      .slice(0, 5)
+      .map((f) => `// file: ${f.filename}\n${f.content.slice(0, 2500)}`)
+      .join('\n\n');
+    sections.push(`Additional workspace files:\n\`\`\`\n${context}\n\`\`\``);
+  }
+  return sections.join('\n\n');
 }
 
 export async function callCodingProvider(params: ProviderCallParams): Promise<ProviderCallResult> {
@@ -65,7 +87,13 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     language: params.language,
     communicationStyle: params.communicationStyle,
   });
-  const userMessage = buildUserMessage(params.prompt, params.activeCode, params.language);
+  const userMessage = buildUserMessage(
+    params.prompt,
+    params.activeCode,
+    params.language,
+    params.activeFilename,
+    params.projectFiles
+  );
 
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || process.env.OPENAI_API_KEY;

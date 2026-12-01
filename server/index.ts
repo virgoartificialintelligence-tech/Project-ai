@@ -3,7 +3,9 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { importFromGitHub } from '../src/core/githubImport.js';
 import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runCodeOnlyAI } from '../src/core/index.js';
+import { checkRateLimit, getClientIp } from '../src/core/rateGuard.js';
 import type { GenerateRequest } from '../src/core/types.js';
 
 const PORT = Number(process.env.PORT || 5173);
@@ -44,14 +46,40 @@ async function createApp() {
   app.post('/api/analyze', (req, res) => {
     const code = String(req.body?.code ?? '');
     const language = String(req.body?.language ?? 'typescript');
-    res.json(analyzeCode(code, language));
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename : undefined;
+    const projectFiles = Array.isArray(req.body?.projectFiles) ? req.body.projectFiles : undefined;
+    res.json(analyzeCode(code, language, { filename, projectFiles }));
+  });
+
+  app.post('/api/import-github', async (req, res) => {
+    const rl = checkRateLimit(`gh:${getClientIp(req)}`, 20, 60_000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
+    }
+    try {
+      const url = req.body?.url;
+      if (!url || typeof url !== 'string') {
+        return res.status(400).json({ error: 'Invalid payload: url string is required.' });
+      }
+      const result = await importFromGitHub(url);
+      return res.json(result);
+    } catch (error) {
+      return res.status(400).json({ error: error instanceof Error ? error.message : 'GitHub import failed' });
+    }
   });
 
   app.post('/api/generate', async (req, res) => {
+    const rl = checkRateLimit(`gen:${getClientIp(req)}`, 60, 60_000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
+    }
     try {
       const body = req.body as GenerateRequest;
       if (!body || typeof body.prompt !== 'string') {
         return res.status(400).json({ error: 'Invalid payload: prompt string is required.' });
+      }
+      if (body.prompt.length > 24_000) {
+        return res.status(413).json({ error: 'Prompt exceeds 24KB limit.' });
       }
       const result = await runCodeOnlyAI(body);
       return res.json(result);

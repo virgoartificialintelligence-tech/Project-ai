@@ -10,6 +10,7 @@ import type { GenerateRequest, GenerateResponse } from './types.js';
 export * from './types.js';
 export { analyzeCode } from './analyzer.js';
 export type { CodeAnalysis, DiagnosticIssue, SymbolInfo } from './analyzer.js';
+export { checkTypeScriptSemantics } from './typeChecker.js';
 export {
   astAddErrorHandling,
   astAddMemoization,
@@ -81,6 +82,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     language: primaryLanguage,
     activeCode: request.activeCode,
     activeFilename: request.activeFilename,
+    projectFiles: request.projectFiles,
     history: request.history,
   });
 
@@ -130,7 +132,10 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   const analysis =
     !['diff', 'json', 'markdown', 'md', 'text', 'txt'].includes(resolvedLanguage) &&
     mode !== 'comms'
-      ? analyzeCode(primaryContent, resolvedLanguage)
+      ? analyzeCode(primaryContent, resolvedLanguage, {
+          filename: enforced.files[0]?.filename,
+          projectFiles: enforced.files,
+        })
       : undefined;
 
   if (analysis) {
