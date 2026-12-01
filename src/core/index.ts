@@ -1,3 +1,4 @@
+import { analyzeCode } from './analyzer.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode } from './prompts.js';
@@ -5,6 +6,8 @@ import { callCodingProvider, DEFAULT_MODELS } from './providers.js';
 import type { GenerateRequest, GenerateResponse } from './types.js';
 
 export * from './types.js';
+export { analyzeCode } from './analyzer.js';
+export type { CodeAnalysis, DiagnosticIssue, SymbolInfo } from './analyzer.js';
 export { evaluateGuardrail } from './guardrail.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
@@ -73,6 +76,11 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
 
   const resolvedLanguage = enforced.files[0]?.language ?? primaryLanguage;
   const linesGenerated = enforced.rawCode ? enforced.rawCode.split('\n').length : 0;
+  const primaryContent = enforced.files[0]?.content ?? enforced.rawCode;
+  const analysis =
+    resolvedLanguage !== 'diff' && resolvedLanguage !== 'json'
+      ? analyzeCode(primaryContent, resolvedLanguage)
+      : undefined;
 
   return {
     allowed: true,
@@ -84,6 +92,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     files: enforced.files,
     rawCode: enforced.rawCode,
     primaryLanguage: resolvedLanguage,
+    analysis,
     metrics: {
       durationMs: Date.now() - startedAt,
       linesGenerated,

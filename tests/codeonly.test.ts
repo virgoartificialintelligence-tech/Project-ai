@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeCode,
   enforceCodeOnly,
   evaluateGuardrail,
   runCodeOnlyAI,
@@ -13,6 +14,7 @@ describe('CodeOnly Guardrail', () => {
       'Write a SQL query using DENSE_RANK for top 10 customers',
       'Build a Dockerfile for a Node 22 app',
       'Fix TypeError: Cannot read properties of undefined',
+      'Audit this code for XSS and complexity',
     ];
 
     for (const prompt of cases) {
@@ -52,6 +54,46 @@ describe('CodeOnly Guardrail', () => {
     });
     expect(result.allowed).toBe(true);
     expect(result.category).toBe('follow_up_coding');
+  });
+});
+
+describe('CodeOnly AST Analyzer', () => {
+  it('detects symbols, cyclomatic complexity, and security/bug diagnostics in JS/TS', () => {
+    const sample = [
+      'var token = "sk_live_1234567890abcdef";',
+      'function risky(arr, target) {',
+      '  for (var i = 0; i <= arr.length; i++) {',
+      '    if (arr[i] == target) return eval("1");',
+      '  }',
+      '  return -1;',
+      '}',
+    ].join('\n');
+
+    const analysis = analyzeCode(sample, 'javascript');
+    expect(analysis.symbols.some((s) => s.name === 'risky')).toBe(true);
+    expect(analysis.totalComplexity).toBeGreaterThanOrEqual(3);
+    expect(analysis.issues.some((i) => i.rule === 'no-var')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'off-by-one-bounds')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'eqeqeq')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'no-eval')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'no-hardcoded-secrets')).toBe(true);
+    expect(analysis.maintainabilityGrade).toBe('D');
+  });
+
+  it('detects Python mutable defaults and bare except', () => {
+    const py = [
+      'def append_item(val, items=[]):',
+      '    try:',
+      '        items.append(val)',
+      '    except:',
+      '        pass',
+      '    return items',
+    ].join('\n');
+
+    const analysis = analyzeCode(py, 'python');
+    expect(analysis.symbols.some((s) => s.name === 'append_item')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'no-mutable-default')).toBe(true);
+    expect(analysis.issues.some((i) => i.rule === 'no-bare-except')).toBe(true);
   });
 });
 
@@ -104,16 +146,33 @@ describe('CodeOnly Enforcer', () => {
 });
 
 describe('runCodeOnlyAI end-to-end (local engine)', () => {
-  it('generates Python binary search cleanly', async () => {
+  it('generates multi-file JWT authentication system', async () => {
     const res = await runCodeOnlyAI({
-      prompt: 'Write a binary search function in Python',
+      prompt: 'Build a TypeScript JWT authentication system and Express middleware',
       provider: 'local',
       strictness: 'pure',
     });
 
     expect(res.allowed).toBe(true);
-    expect(res.primaryLanguage).toBe('python');
-    expect(res.rawCode).toContain('def binary_search');
+    expect(res.files.length).toBe(2);
+    expect(res.files[0].filename).toBe('auth.ts');
+    expect(res.files[1].filename).toBe('authMiddleware.ts');
+    expect(res.analysis?.symbols.some((s) => s.name === 'signJwt')).toBe(true);
+  });
+
+  it('runs security & complexity audit mode outputting structured JSON', async () => {
+    const res = await runCodeOnlyAI({
+      prompt: 'Audit this code',
+      mode: 'audit',
+      language: 'javascript',
+      activeCode: 'var a = 1; if (a == 1) eval("alert(1)");',
+    });
+
+    expect(res.allowed).toBe(true);
+    expect(res.files[0].filename).toBe('audit-report.json');
+    const report = JSON.parse(res.files[0].content);
+    expect(report.schema).toBe('codeonly-audit/v1');
+    expect(report.metrics.maintainabilityGrade).toBe('D');
   });
 
   it('fixes bugs in active JS code', async () => {
