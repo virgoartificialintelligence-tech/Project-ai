@@ -272,4 +272,51 @@ describe('runCodeOnlyAI end-to-end (local engine)', () => {
     expect(pyRes.primaryLanguage).toBe('python');
     expect(pyRes.rawCode).toContain('def compute(x):');
   });
+
+  it('supports Pair Programmer clarification, Dev Comms, and Realtime Comms code', async () => {
+    // 1. Pair Programmer clarifying question on underspecified coding prompt
+    const pairRes = await runCodeOnlyAI({
+      prompt: 'Build an API',
+      communicationStyle: 'pair',
+    });
+    expect(pairRes.allowed).toBe(true);
+    expect(pairRes.communication?.style).toBe('pair');
+    expect(pairRes.communication?.clarification?.suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(pairRes.communication?.spokenSummary).toBeTruthy();
+
+    // 2. Dev Comms: PR description & Conventional Commit grounded in AST symbols
+    const prRes = await runCodeOnlyAI({
+      prompt: 'Write a PR description for this code',
+      mode: 'comms',
+      activeFilename: 'auth.ts',
+      activeCode: 'export function signJwt(id: string) { return id; }',
+    });
+    expect(prRes.allowed).toBe(true);
+    expect(prRes.files[0].filename).toBe('PR_DESCRIPTION.md');
+    expect(prRes.rawCode).toContain('signJwt');
+
+    const commitRes = await runCodeOnlyAI({
+      prompt: 'Generate a conventional commit message',
+      mode: 'comms',
+      activeFilename: 'auth.ts',
+      activeCode: 'export function signJwt(id: string) { return id; }',
+    });
+    expect(commitRes.allowed).toBe(true);
+    expect(commitRes.files[0].filename).toBe('COMMIT_MSG.txt');
+    expect(commitRes.rawCode).toContain('feat(auth):');
+
+    // 3. Realtime Comms code synthesis (WebSocket Chat & WebRTC)
+    const wsRes = await runCodeOnlyAI({
+      prompt: 'Build a WebSocket chat server and client in TypeScript',
+    });
+    expect(wsRes.allowed).toBe(true);
+    expect(wsRes.files.map((f) => f.filename)).toEqual(['wsChatServer.ts', 'wsChatClient.ts']);
+    expect(wsRes.rawCode).toContain('createChatServer');
+
+    // 4. Non-coding emails still blocked
+    const blockedEmail = await runCodeOnlyAI({
+      prompt: 'Write an email to my boss asking for vacation',
+    });
+    expect(blockedEmail.allowed).toBe(false);
+  });
 });

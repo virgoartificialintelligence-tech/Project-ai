@@ -28,6 +28,9 @@ const EXTENSION_BY_LANG: Record<string, string> = {
   cpp: 'cpp',
   c: 'c',
   diff: 'diff',
+  markdown: 'md',
+  md: 'md',
+  text: 'txt',
 };
 
 const PROSE_LINE_PATTERNS: RegExp[] = [

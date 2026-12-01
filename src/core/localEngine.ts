@@ -1,4 +1,5 @@
 import { analyzeCode } from './analyzer.js';
+import { synthesizeDevComms, synthesizeRealtimeCommsCode } from './communication.js';
 import { synthesizeCompositionalCode, tryFollowUpIntelligence } from './intelligence.js';
 import type { StrictnessMode, TaskMode } from './types.js';
 
@@ -14,6 +15,7 @@ interface LocalGenerateParams {
   strictness: StrictnessMode;
   language: string;
   activeCode?: string;
+  activeFilename?: string;
 }
 
 function fixActiveCode(code: string, language: string, strictness: StrictnessMode): string {
@@ -265,7 +267,16 @@ function slugIdentifier(prompt: string): string {
 }
 
 export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngineResult {
-  const { prompt, mode, strictness, language, activeCode } = params;
+  const { prompt, mode, strictness, language, activeCode, activeFilename } = params;
+
+  if (mode === 'comms') {
+    return synthesizeDevComms({
+      prompt,
+      activeCode,
+      activeFilename,
+      language,
+    });
+  }
 
   if (activeCode && activeCode.trim()) {
     const followUp = tryFollowUpIntelligence({
@@ -278,8 +289,12 @@ export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngin
     if (followUp) return followUp;
   }
 
-  // Compositional synthesis before static blueprints
+  // Real-time communication architectures (WebSocket, WebRTC, Webhook Notifier)
   if (mode === 'generate') {
+    const realtime = synthesizeRealtimeCommsCode(prompt, language);
+    if (realtime) return realtime;
+
+    // Compositional synthesis before static blueprints
     const composed = synthesizeCompositionalCode({ prompt, language });
     if (composed) return composed;
   }
