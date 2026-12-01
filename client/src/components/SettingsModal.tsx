@@ -1,0 +1,145 @@
+import { X, Cpu, KeyRound } from 'lucide-react';
+import type { ProviderType } from '../../../src/core/types';
+
+export interface ProviderConfig {
+  provider: ProviderType;
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+}
+
+interface SettingsModalProps {
+  open: boolean;
+  config: ProviderConfig;
+  defaultModels: Record<ProviderType, string>;
+  onClose: () => void;
+  onSave: (next: ProviderConfig) => void;
+}
+
+const PROVIDER_INFO: Array<{ id: ProviderType; label: string; desc: string; needsKey: boolean }> = [
+  { id: 'local', label: 'Built-in Local Engine', desc: 'Zero-setup offline coding synthesizer & static fixer', needsKey: false },
+  { id: 'openai', label: 'OpenAI', desc: 'GPT-4o / o3-mini via OpenAI API', needsKey: true },
+  { id: 'anthropic', label: 'Anthropic', desc: 'Claude 3.5 / 3.7 Sonnet via Anthropic API', needsKey: true },
+  { id: 'gemini', label: 'Google Gemini', desc: 'Gemini 2.0 Flash / Pro via Google AI API', needsKey: true },
+  { id: 'ollama', label: 'Ollama (Local LLM)', desc: 'Local models like qwen2.5-coder or codellama', needsKey: false },
+  { id: 'openai-compatible', label: 'OpenAI-Compatible', desc: 'Custom OpenRouter / vLLM / LM Studio endpoint', needsKey: true },
+];
+
+export function SettingsModal({ open, config, defaultModels, onClose, onSave }: SettingsModalProps) {
+  if (!open) return null;
+
+  const selectedMeta = PROVIDER_INFO.find((p) => p.id === config.provider) ?? PROVIDER_INFO[0];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800">
+          <div className="flex items-center gap-2.5">
+            <Cpu className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold tracking-tight text-zinc-100">
+              Inference Provider & Model
+            </h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-2 gap-2">
+            {PROVIDER_INFO.map((item) => {
+              const active = config.provider === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    onSave({
+                      ...config,
+                      provider: item.id,
+                      model: defaultModels[item.id] ?? '',
+                    })
+                  }
+                  className={`text-left p-3 rounded-xl border transition ${
+                    active
+                      ? 'border-emerald-500/60 bg-emerald-500/10 text-zinc-100'
+                      : 'border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{item.label}</div>
+                  <div className="text-[11px] text-zinc-500 mt-0.5 line-clamp-2">{item.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <div>
+              <label className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-1">
+                Model ID
+              </label>
+              <input
+                type="text"
+                value={config.model}
+                onChange={(e) => onSave({ ...config, model: e.target.value })}
+                placeholder={defaultModels[config.provider]}
+                className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            {selectedMeta.needsKey && (
+              <div>
+                <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-1">
+                  <KeyRound className="w-3 h-3 text-emerald-400" />
+                  API Key (stored locally in browser)
+                </label>
+                <input
+                  type="password"
+                  value={config.apiKey}
+                  onChange={(e) => onSave({ ...config, apiKey: e.target.value })}
+                  placeholder="sk-..."
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
+
+            {(config.provider === 'ollama' || config.provider === 'openai-compatible') && (
+              <div>
+                <label className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-1">
+                  Base URL
+                </label>
+                <input
+                  type="text"
+                  value={config.baseUrl}
+                  onChange={(e) => onSave({ ...config, baseUrl: e.target.value })}
+                  placeholder={
+                    config.provider === 'ollama'
+                      ? 'http://127.0.0.1:11434'
+                      : 'https://api.openai.com/v1'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between px-5 py-3.5 border-t border-zinc-800 bg-zinc-900/40">
+          <span className="text-[11px] text-zinc-500">
+            All providers enforce CodeOnly Guardrail & zero-prose post-processing.
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-lg bg-emerald-500 text-zinc-950 text-xs font-semibold hover:bg-emerald-400 transition"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

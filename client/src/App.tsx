@@ -1,0 +1,731 @@
+import {
+  AlertTriangle,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Edit3,
+  Eye,
+  FileCode2,
+  FlaskConical,
+  Play,
+  Send,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type {
+  GeneratedFile,
+  GenerateResponse,
+  ProviderType,
+  StrictnessMode,
+  TaskMode,
+} from '../../src/core/types';
+import { CodeViewer } from './components/CodeViewer';
+import { type ProviderConfig, SettingsModal } from './components/SettingsModal';
+import { runInBrowserSandbox, type SandboxExecutionResult } from './sandboxRunner';
+
+interface StreamEntry {
+  id: string;
+  prompt: string;
+  response?: GenerateResponse;
+  error?: string;
+  timestamp: string;
+}
+
+const DEFAULT_MODELS: Record<ProviderType, string> = {
+  local: 'codeonly-local-v1',
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-5-sonnet-latest',
+  gemini: 'gemini-2.0-flash',
+  ollama: 'qwen2.5-coder:7b',
+  'openai-compatible': 'gpt-4o-mini',
+};
+
+const BUGGY_SAMPLE = `// Paste any code here or click Fix / Tests / Comment-Explain
+var items = [10, 20, 30];
+
+function findValue(list, target) {
+  for (var i = 0; i <= list.length; i++) {
+    if (list[i] == target) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+console.log(findValue(items, 20));`;
+
+const QUICK_PROMPTS: Array<{ label: string; prompt: string; isGuardrailTest?: boolean }> = [
+  { label: 'Binary Search (Python)', prompt: 'Write a generic binary search function in Python' },
+  { label: 'LRU Cache (TS)', prompt: 'Implement an O(1) LRU Cache in TypeScript' },
+  { label: 'Interactive HTML Widget', prompt: 'Create an interactive HTML/CSS/JS counter widget' },
+  { label: 'Express REST API', prompt: 'Build an Express TypeScript CRUD REST API' },
+  { label: 'SQL Top Customers', prompt: 'Write a SQL query using window functions for top 10 customers by spend' },
+  { label: 'Test Guardrail: Joke', prompt: 'Tell me a funny joke about cats', isGuardrailTest: true },
+];
+
+const MODE_OPTIONS: Array<{ id: TaskMode; label: string }> = [
+  { id: 'generate', label: 'Generate' },
+  { id: 'fix', label: 'Fix / Debug' },
+  { id: 'refactor', label: 'Refactor' },
+  { id: 'tests', label: 'Tests' },
+  { id: 'explain', label: 'Comment-Explain' },
+];
+
+const STRICTNESS_OPTIONS: Array<{ id: StrictnessMode; label: string }> = [
+  { id: 'pure', label: 'Pure Code' },
+  { id: 'comments', label: 'Code + Comments' },
+  { id: 'diff', label: 'Diff' },
+];
+
+const LANGUAGES = [
+  'auto',
+  'typescript',
+  'python',
+  'javascript',
+  'html',
+  'sql',
+  'go',
+  'rust',
+  'dockerfile',
+  'bash',
+];
+
+function loadSavedProviderConfig(): ProviderConfig {
+  try {
+    const raw = localStorage.getItem('codeonly_provider_config');
+    if (raw) return JSON.parse(raw) as ProviderConfig;
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    provider: 'local',
+    model: DEFAULT_MODELS.local,
+    apiKey: '',
+    baseUrl: '',
+  };
+}
+
+export function App() {
+  const [prompt, setPrompt] = useState('');
+  const [mode, setMode] = useState<TaskMode>('generate');
+  const [strictness, setStrictness] = useState<StrictnessMode>('pure');
+  const [language, setLanguage] = useState('auto');
+  const [useActiveContext, setUseActiveContext] = useState(false);
+
+  const [providerConfig, setProviderConfig] = useState<ProviderConfig>(loadSavedProviderConfig);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [stream, setStream] = useState<StreamEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [files, setFiles] = useState<GeneratedFile[]>([
+    {
+      filename: 'welcome.ts',
+      language: 'typescript',
+      content: [
+        '// CODEONLY // AI — STRICT SOFTWARE ENGINEERING ENGINE',
+        '// Non-coding queries (chat, trivia, prose) are strictly rejected.',
+        '',
+        'export function status(): { mode: string; proseAllowed: boolean } {',
+        '  return { mode: "STRICT_CODE_ONLY", proseAllowed: false };',
+        '}',
+        '',
+        'console.log(status());',
+      ].join('\n'),
+    },
+  ]);
+  const [activeFileIdx, setActiveFileIdx] = useState(0);
+  const [editable, setEditable] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxRunning, setSandboxRunning] = useState(false);
+  const [sandboxResult, setSandboxResult] = useState<SandboxExecutionResult | null>(null);
+
+  const streamEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('codeonly_provider_config', JSON.stringify(providerConfig));
+    } catch {
+      // ignore
+    }
+  }, [providerConfig]);
+
+  useEffect(() => {
+    streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [stream]);
+
+  const activeFile = files[activeFileIdx] ?? files[0];
+
+  const handleModeChange = (nextMode: TaskMode) => {
+    setMode(nextMode);
+    if (nextMode !== 'generate') {
+      setUseActiveContext(true);
+    }
+  };
+
+  const submitPrompt = async (overridePrompt?: string, overrideMode?: TaskMode) => {
+    const text = (overridePrompt ?? prompt).trim();
+    if (!text || loading) return;
+
+    const effectiveMode = overrideMode ?? mode;
+    const entryId = crypto.randomUUID();
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    if (!overridePrompt) setPrompt('');
+    setLoading(true);
+    setStream((prev) => [...prev, { id: entryId, prompt: text, timestamp: time }]);
+
+    try {
+      const history = stream
+        .filter((e) => e.response?.allowed)
+        .slice(-4)
+        .flatMap((e) => [
+          { role: 'user' as const, content: e.prompt },
+          { role: 'assistant' as const, content: e.response!.rawCode },
+        ]);
+
+      const shouldIncludeCode = useActiveContext || effectiveMode !== 'generate';
+
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: text,
+          mode: effectiveMode,
+          strictness,
+          language,
+          activeCode: shouldIncludeCode ? activeFile?.content : undefined,
+          activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
+          history,
+          provider: providerConfig.provider,
+          model: providerConfig.model,
+          apiKey: providerConfig.apiKey || undefined,
+          baseUrl: providerConfig.baseUrl || undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+
+      const response = data as GenerateResponse;
+      setStream((prev) =>
+        prev.map((item) => (item.id === entryId ? { ...item, response } : item))
+      );
+
+      if (response.allowed && response.files.length > 0) {
+        setFiles(response.files);
+        setActiveFileIdx(0);
+        setEditable(false);
+        setSandboxResult(null);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Request failed';
+      setStream((prev) =>
+        prev.map((item) => (item.id === entryId ? { ...item, error: message } : item))
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!activeFile) return;
+    await navigator.clipboard.writeText(activeFile.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleDownload = () => {
+    if (!activeFile) return;
+    const blob = new Blob([activeFile.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activeFile.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRunSandbox = async () => {
+    if (!activeFile) return;
+    setSandboxOpen(true);
+    setSandboxRunning(true);
+    try {
+      const result = await runInBrowserSandbox(activeFile.content, activeFile.language);
+      setSandboxResult(result);
+    } finally {
+      setSandboxRunning(false);
+    }
+  };
+
+  const handleLoadBuggySample = () => {
+    setFiles([{ filename: 'buggy.js', language: 'javascript', content: BUGGY_SAMPLE }]);
+    setActiveFileIdx(0);
+    setEditable(true);
+    setUseActiveContext(true);
+    setMode('fix');
+  };
+
+  const updateActiveFileContent = (nextContent: string) => {
+    setFiles((prev) =>
+      prev.map((f, idx) => (idx === activeFileIdx ? { ...f, content: nextContent } : f))
+    );
+  };
+
+  const allowedCount = stream.filter((s) => s.response?.allowed).length;
+  const blockedCount = stream.filter((s) => s.response && !s.response.allowed).length;
+  const strippedCount = stream.reduce(
+    (acc, s) => acc + (s.response?.metrics.proseStrippedLines ?? 0),
+    0
+  );
+
+  return (
+    <div className="flex flex-col h-screen bg-zinc-950 text-zinc-100 overflow-hidden">
+      {/* Top Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
+              <Code2 className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold tracking-tight font-mono">CODEONLY // AI</span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  STRICT_CODE_ONLY
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Zero conversational prose. Non-coding queries rejected at guardrail.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Mode & Strictness Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+            {MODE_OPTIONS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleModeChange(m.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                  mode === m.id
+                    ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+            {STRICTNESS_OPTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStrictness(s.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                  strictness === s.id
+                    ? 'bg-zinc-800 text-emerald-300 border border-emerald-500/30'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            aria-label="Target language"
+            className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500"
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {l === 'auto' ? 'lang: auto' : l}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-mono text-zinc-200 transition"
+          >
+            <Settings2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{providerConfig.provider}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split Workspace */}
+      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
+        {/* Left Pane: Prompt & Guardrail Stream */}
+        <section className="lg:col-span-5 flex flex-col border-b lg:border-b-0 lg:border-r border-zinc-800/80 min-h-0 bg-zinc-950">
+          {/* Quick Presets */}
+          <div className="px-4 py-3 border-b border-zinc-900 bg-zinc-900/20">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+                Quick Prompts & Guardrail Test
+              </span>
+              {stream.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setStream([])}
+                  className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_PROMPTS.map((qp) => (
+                <button
+                  key={qp.label}
+                  type="button"
+                  onClick={() => submitPrompt(qp.prompt, 'generate')}
+                  disabled={loading}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition ${
+                    qp.isGuardrailTest
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                      : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-200'
+                  }`}
+                >
+                  {qp.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Command & Guardrail Log */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            {stream.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
+                <Terminal className="w-10 h-10 text-zinc-700 mb-3" />
+                <h2 className="text-sm font-semibold text-zinc-200">
+                  Coding-Only Command Terminal
+                </h2>
+                <p className="text-xs text-zinc-500 max-w-sm mt-1.5 leading-relaxed">
+                  Ask for algorithms, React components, REST APIs, SQL queries, Dockerfiles, unit
+                  tests, or paste code in the studio to fix & refactor. Non-coding questions are
+                  blocked automatically.
+                </p>
+              </div>
+            ) : (
+              stream.map((entry) => {
+                const res = entry.response;
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border border-zinc-800/90 bg-zinc-900/40 overflow-hidden"
+                  >
+                    <div className="px-3.5 py-2.5 border-b border-zinc-800/70 flex items-start justify-between gap-2">
+                      <div className="text-xs font-mono text-zinc-100 whitespace-pre-wrap">
+                        <span className="text-emerald-400 mr-1.5">$</span>
+                        {entry.prompt}
+                      </div>
+                      <span className="text-[10px] font-mono text-zinc-600 shrink-0">
+                        {entry.timestamp}
+                      </span>
+                    </div>
+
+                    {!res && !entry.error && (
+                      <div className="px-3.5 py-2.5 text-xs font-mono text-zinc-400 animate-pulse">
+                        Evaluating guardrail & synthesizing code...
+                      </div>
+                    )}
+
+                    {entry.error && (
+                      <div className="px-3.5 py-2.5 text-xs font-mono text-rose-300 bg-rose-950/30 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{entry.error}</span>
+                      </div>
+                    )}
+
+                    {res && res.allowed && (
+                      <div className="px-3.5 py-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            ALLOWED
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono">
+                            {res.guardrail.category}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono">
+                            {res.primaryLanguage}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] font-mono">
+                            {res.metrics.linesGenerated} lines · {res.metrics.durationMs}ms
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
+                          <span>
+                            Loaded {res.files.map((f) => f.filename).join(', ')} into Code Studio →
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {res && !res.allowed && (
+                      <div className="px-3.5 py-2.5 bg-rose-950/20 space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono font-semibold">
+                            <ShieldAlert className="w-3 h-3" />
+                            BLOCKED · {res.guardrail.category.toUpperCase()}
+                          </span>
+                        </div>
+                        <pre className="text-[11px] font-mono text-rose-300/90 whitespace-pre-wrap leading-relaxed">
+                          {res.rawCode}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+            <div ref={streamEndRef} />
+          </div>
+
+          {/* Prompt Composer */}
+          <div className="p-3.5 border-t border-zinc-800/80 bg-zinc-900/30 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <label className="inline-flex items-center gap-2 text-zinc-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={useActiveContext}
+                  onChange={(e) => setUseActiveContext(e.target.checked)}
+                  className="rounded border-zinc-700 bg-zinc-900 accent-emerald-500"
+                />
+                <span>Include active editor code ({activeFile?.filename})</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => submitPrompt(`Fix bugs in ${activeFile?.filename}`, 'fix')}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
+                >
+                  <Wrench className="w-3 h-3 text-amber-400" />
+                  Fix Active
+                </button>
+                <button
+                  type="button"
+                  onClick={() => submitPrompt(`Write unit tests for ${activeFile?.filename}`, 'tests')}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
+                >
+                  <FlaskConical className="w-3 h-3 text-cyan-400" />
+                  Gen Tests
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <textarea
+                rows={2}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitPrompt();
+                  }
+                }}
+                placeholder="Describe code to write, debug, refactor, or test (Enter to run)..."
+                className="flex-1 resize-none rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => submitPrompt()}
+                disabled={loading || !prompt.trim()}
+                className="px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Run
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Pane: Code Studio & Sandbox Runner */}
+        <section className="lg:col-span-7 flex flex-col min-h-0 bg-zinc-950">
+          {/* File Tabs & Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/30">
+            <div className="flex items-center gap-1 overflow-x-auto">
+              {files.map((f, idx) => (
+                <button
+                  key={`${f.filename}-${idx}`}
+                  type="button"
+                  onClick={() => setActiveFileIdx(idx)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition ${
+                    idx === activeFileIdx
+                      ? 'bg-zinc-800 text-emerald-300 border border-zinc-700'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                  }`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  <span>{f.filename}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleLoadBuggySample}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-amber-300 transition"
+                title="Load a buggy JS sample to test Fix / Tests / Refactor"
+              >
+                <Sparkles className="w-3 h-3" />
+                Buggy Sample
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditable((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono transition ${
+                  editable
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                }`}
+              >
+                {editable ? <Eye className="w-3 h-3" /> : <Edit3 className="w-3 h-3" />}
+                {editable ? 'View' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
+              >
+                <Download className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRunSandbox}
+                disabled={sandboxRunning}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[11px] font-mono font-bold transition"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                {sandboxRunning ? 'Running...' : 'Run Sandbox'}
+              </button>
+            </div>
+          </div>
+
+          {/* Code Viewer / Editor */}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {activeFile && (
+              <CodeViewer
+                code={activeFile.content}
+                language={activeFile.language}
+                editable={editable}
+                onChange={updateActiveFileContent}
+              />
+            )}
+          </div>
+
+          {/* Sandbox Output Drawer */}
+          {sandboxOpen && (
+            <div className="h-56 border-t border-zinc-800 bg-zinc-900/50 flex flex-col">
+              <div className="flex items-center justify-between px-3.5 py-1.5 border-b border-zinc-800 bg-zinc-900">
+                <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-300">
+                  <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>SANDBOX OUTPUT</span>
+                  {sandboxResult && (
+                    <span className="text-zinc-500">({sandboxResult.durationMs}ms)</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSandboxOpen(false)}
+                  className="text-[11px] font-mono text-zinc-500 hover:text-zinc-200"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="flex-1 overflow-auto p-3 font-mono text-xs">
+                {sandboxResult?.kind === 'html' && sandboxResult.html && (
+                  <iframe
+                    title="HTML Sandbox Preview"
+                    sandbox="allow-scripts"
+                    srcDoc={sandboxResult.html}
+                    className="w-full h-full rounded-lg border border-zinc-800 bg-white"
+                  />
+                )}
+                {sandboxResult?.error && (
+                  <div className="text-rose-400 whitespace-pre-wrap">{sandboxResult.error}</div>
+                )}
+                {sandboxResult?.logs.map((log, i) => (
+                  <div
+                    key={i}
+                    className={`py-0.5 whitespace-pre-wrap ${
+                      log.level === 'error'
+                        ? 'text-rose-400'
+                        : log.level === 'warn'
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    {log.text}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Bottom Telemetry Bar */}
+      <footer className="flex flex-wrap items-center justify-between gap-3 px-4 py-1.5 border-t border-zinc-800/80 bg-zinc-950 text-[11px] font-mono text-zinc-500">
+        <div className="flex items-center gap-4">
+          <span>
+            ENGINE: <strong className="text-zinc-300">{providerConfig.provider}</strong> ({providerConfig.model || DEFAULT_MODELS[providerConfig.provider]})
+          </span>
+          <span>
+            ALLOWED: <strong className="text-emerald-400">{allowedCount}</strong>
+          </span>
+          <span>
+            BLOCKED: <strong className="text-rose-400">{blockedCount}</strong>
+          </span>
+          <span>
+            PROSE_STRIPPED: <strong className="text-zinc-300">{strippedCount} lines</strong>
+          </span>
+        </div>
+        <div>CLI: <code className="text-zinc-300">npm run cli -- "write quicksort in python"</code></div>
+      </footer>
+
+      <SettingsModal
+        open={settingsOpen}
+        config={providerConfig}
+        defaultModels={DEFAULT_MODELS}
+        onClose={() => setSettingsOpen(false)}
+        onSave={setProviderConfig}
+      />
+    </div>
+  );
+}
+export default App;
