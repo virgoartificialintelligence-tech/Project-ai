@@ -85,6 +85,60 @@ async function createApp() {
     }
   });
 
+  /**
+   * Server-Sent Events stream of generation progress.
+   *
+   * A generate call can legitimately take a minute (context selection, a model
+   * round-trip, self-repair rounds). Without progress the UI shows an opaque
+   * spinner; this reports each real stage as it happens. The final event carries
+   * the complete GenerateResponse, so the stream is additive — a client that
+   * ignores it still gets everything.
+   */
+  app.post('/api/generate/stream', async (req, res) => {
+    const rl = checkRateLimit(`gen:${getClientIp(req)}`, 60, 60_000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
+    }
+
+    let body: unknown;
+    try {
+      body = parseGenerateRequest(req.body);
+    } catch (error) {
+      // Fail before switching to SSE so the client still gets a clean JSON error.
+      return res
+        .status(statusForError(error, 400))
+        .json({ error: messageForError(error) });
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const send = (event: string, data: unknown) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // Keep proxies from closing an idle connection during a long repair round.
+    const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 15_000);
+
+    try {
+      send('stage', { stage: 'accepted', message: 'Request accepted' });
+      const result = await runCodeOnlyAI(body as Parameters<typeof runCodeOnlyAI>[0], {
+        onStage: (stage) => send('stage', stage),
+      });
+      send('result', result);
+      send('done', { ok: true });
+    } catch (error) {
+      send('error', { error: messageForError(error), status: statusForError(error, 502) });
+    } finally {
+      clearInterval(heartbeat);
+      res.end();
+    }
+  });
+
   app.post('/api/generate', async (req, res) => {
     const rl = checkRateLimit(`gen:${getClientIp(req)}`, 60, 60_000);
     if (!rl.allowed) {

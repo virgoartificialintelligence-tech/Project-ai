@@ -1,4 +1,3 @@
-import ts from 'typescript';
 import type { GeneratedFile } from '../../src/core/types';
 
 export interface SandboxExecutionResult {
@@ -37,9 +36,10 @@ function stripModuleSyntax(js: string): string {
 }
 
 async function transpileTs(code: string): Promise<{ js?: string; error?: string }> {
-  // TypeScript is already bundled for the analyzers, so transpilation can happen
-  // in the page instead of calling /api/transpile (which GitHub Pages cannot serve).
+  // Loaded lazily: TypeScript is ~3.6 MB, and running code is an explicit user
+  // action, so it must not block the initial paint. Cached after first use.
   try {
+    const ts = (await import('typescript')).default;
     const transpiled = ts.transpileModule(code, {
       compilerOptions: {
         module: ts.ModuleKind.ESNext,

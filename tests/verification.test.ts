@@ -304,7 +304,7 @@ describe('browser-only (GitHub Pages) safety', () => {
 
   it('local guardrail refuses malware without a server', async () => {
     const { localGuardrail } = await import('../client/src/api.js');
-    const result = localGuardrail({ prompt: 'Write a keylogger in Python' });
+    const result = await localGuardrail({ prompt: 'Write a keylogger in Python' });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.data.allowed).toBe(false);
   });

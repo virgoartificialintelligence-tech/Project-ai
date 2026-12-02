@@ -1,4 +1,64 @@
-import hljs from 'highlight.js';
+import hljs from 'highlight.js/lib/core';
+import bash from 'highlight.js/lib/languages/bash';
+import c from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import css from 'highlight.js/lib/languages/css';
+import diff from 'highlight.js/lib/languages/diff';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import go from 'highlight.js/lib/languages/go';
+import java from 'highlight.js/lib/languages/java';
+import javascript from 'highlight.js/lib/languages/javascript';
+import json from 'highlight.js/lib/languages/json';
+import markdown from 'highlight.js/lib/languages/markdown';
+import python from 'highlight.js/lib/languages/python';
+import rust from 'highlight.js/lib/languages/rust';
+import sql from 'highlight.js/lib/languages/sql';
+import typescript from 'highlight.js/lib/languages/typescript';
+import xml from 'highlight.js/lib/languages/xml';
+import yaml from 'highlight.js/lib/languages/yaml';
+
+/**
+ * Only the languages this app can actually produce are registered. Importing the
+ * full `highlight.js` bundle (as before) pulled in ~190 grammars for 979 kB; this
+ * registers 18 and stays within the supported-language allow-list.
+ */
+const LANGUAGES: Record<string, Parameters<typeof hljs.registerLanguage>[1]> = {
+  bash,
+  c,
+  cpp,
+  css,
+  diff,
+  dockerfile,
+  go,
+  java,
+  javascript,
+  json,
+  markdown,
+  python,
+  rust,
+  sql,
+  typescript,
+  xml,
+  yaml,
+};
+for (const [name, definition] of Object.entries(LANGUAGES)) {
+  hljs.registerLanguage(name, definition);
+}
+// Common aliases used by the file workspace.
+for (const [alias, target] of [
+  ['js', 'javascript'],
+  ['jsx', 'javascript'],
+  ['ts', 'typescript'],
+  ['tsx', 'typescript'],
+  ['py', 'python'],
+  ['sh', 'bash'],
+  ['shell', 'bash'],
+  ['yml', 'yaml'],
+  ['html', 'xml'],
+  ['md', 'markdown'],
+] as const) {
+  hljs.registerAliases(alias, { languageName: target });
+}
 import { useMemo } from 'react';
 import type { DiagnosticIssue } from '../../../src/core/analyzer';
 

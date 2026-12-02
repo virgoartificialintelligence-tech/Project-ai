@@ -24,5 +24,20 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, 'dist/client'),
     emptyOutDir: true,
+    // The TypeScript compiler alone is most of the bundle. Splitting it from React
+    // and the app code means repeat visits reuse the cached vendor chunks instead
+    // of re-downloading one 1.2 MB file whenever app code changes.
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (id.includes('node_modules/typescript')) return 'vendor-typescript';
+          if (id.includes('node_modules/highlight.js')) return 'vendor-highlight';
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });
