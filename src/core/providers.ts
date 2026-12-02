@@ -1,3 +1,4 @@
+import { renderContext, selectContext, type ContextSelection } from './context.js';
 import { ProviderError, RequestError } from './errors.js';
 import { runLocalEngineWithTrace } from './localEngine.js';
 import { buildSystemPrompt } from './prompts.js';
@@ -24,6 +25,8 @@ export interface ProviderCallResult {
   modelUsed: string;
   intent?: string;
   steps?: string[];
+  /** How context was chosen for this call, for the trace. */
+  context?: ContextSelection;
 }
 
 export const DEFAULT_MODELS: Record<ProviderType, string> = {
@@ -49,53 +52,110 @@ function envKey(name: string): string | undefined {
   return process.env[name];
 }
 
+/** Status codes worth retrying: the request may succeed unchanged in a moment. */
+const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Parses `Retry-After` (seconds or an HTTP date) into milliseconds, capped so a
+ * hostile or buggy header cannot stall the request for minutes.
+ */
+export function parseRetryAfter(header: string | null, now = Date.now()): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1000, 20_000);
+  }
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return undefined;
+  return Math.min(Math.max(0, date - now), 20_000);
+}
+
 async function providerFetch(
   label: string,
   url: string,
   init: RequestInit,
-  timeoutMs = 120_000
+  timeoutMs = 120_000,
+  retry?: { attempts?: number; baseDelayMs?: number }
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new ProviderError(`${label} request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+  const attempts = Math.max(1, retry?.attempts ?? 3);
+  const baseDelay = retry?.baseDelayMs ?? 600;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      // Retry transient server-side failures, but never a 4xx the user must fix.
+      if (RETRYABLE_STATUS.has(response.status) && attempt < attempts) {
+        const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+        const delay = retryAfter ?? baseDelay * 2 ** (attempt - 1);
+        // Drain the body so the connection can be reused.
+        await response.text().catch(() => '');
+        await sleep(delay);
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      const aborted = error instanceof Error && error.name === 'AbortError';
+      if (aborted) {
+        throw new ProviderError(`${label} request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      }
+      // Network hiccups are worth retrying; the final attempt rethrows below.
+      if (attempt < attempts) {
+        await sleep(baseDelay * 2 ** (attempt - 1));
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new ProviderError(
-      `Could not reach ${label} (${detail}). Check the base URL, network access, and that the provider is running.`
-    );
-  } finally {
-    clearTimeout(timer);
   }
+
+  const detail = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new ProviderError(
+    `Could not reach ${label} after ${attempts} attempts (${detail}). Check the base URL, network access, and that the provider is running.`
+  );
 }
 
+/**
+ * Builds the user turn with adaptively selected workspace context instead of
+ * blindly taking the first five files. Returns the selection so callers can
+ * report token usage and why each file was included.
+ */
 function buildUserMessage(
   prompt: string,
   activeCode?: string,
   language?: string,
   activeFilename?: string,
-  projectFiles?: Array<{ filename: string; language: string; content: string }>
-): string {
+  projectFiles?: Array<{ filename: string; language: string; content: string }>,
+  budget?: number
+): { message: string; context: ContextSelection } {
   const sections = [prompt];
   if (activeCode?.trim()) {
     sections.push(
       `Active file (${activeFilename || language || 'code'}):\n\`\`\`${language || ''}\n${activeCode}\n\`\`\``
     );
   }
-  const otherFiles = (projectFiles ?? []).filter(
-    (f) => f.filename !== activeFilename && f.content.trim()
-  );
-  if (otherFiles.length > 0) {
-    const context = otherFiles
-      .slice(0, 5)
-      .map((f) => `// file: ${f.filename}\n${f.content.slice(0, 2500)}`)
-      .join('\n\n');
-    sections.push(`Additional workspace files:\n\`\`\`\n${context}\n\`\`\``);
+
+  const selection = selectContext({
+    prompt,
+    activeFilename,
+    activeCode,
+    projectFiles,
+    budget,
+  });
+
+  const rendered = renderContext(selection);
+  if (rendered) {
+    sections.push(`Additional workspace files (selected for relevance):\n\`\`\`\n${rendered}\n\`\`\``);
   }
-  return sections.join('\n\n');
+
+  return { message: sections.join('\n\n'), context: selection };
 }
 
 export async function callCodingProvider(params: ProviderCallParams): Promise<ProviderCallResult> {
@@ -117,6 +177,14 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       modelUsed,
       intent: localResult.intent,
       steps: localResult.steps,
+      // The local engine synthesizes instead of prompting, but the selection is
+      // still reported so the UI can show which workspace files were in play.
+      context: selectContext({
+        prompt: params.prompt,
+        activeFilename: params.activeFilename,
+        activeCode: params.activeCode,
+        projectFiles: params.projectFiles,
+      }),
     };
   }
 
@@ -126,7 +194,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     language: params.language,
     communicationStyle: params.communicationStyle,
   });
-  const userMessage = buildUserMessage(
+  const { message: userMessage, context } = buildUserMessage(
     params.prompt,
     params.activeCode,
     params.language,
@@ -167,7 +235,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       choices?: Array<{ message?: { content?: string } }>;
     };
     const content = data.choices?.[0]?.message?.content ?? '';
-    return { rawOutput: content, modelUsed };
+    return { rawOutput: content, modelUsed, context };
   }
 
   if (provider === 'anthropic') {
@@ -205,7 +273,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       content?: Array<{ type: string; text?: string }>;
     };
     const content = data.content?.map((c) => c.text ?? '').join('\n') ?? '';
-    return { rawOutput: content, modelUsed };
+    return { rawOutput: content, modelUsed, context };
   }
 
   if (provider === 'gemini') {
@@ -232,7 +300,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     const content = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
-    return { rawOutput: content, modelUsed };
+    return { rawOutput: content, modelUsed, context };
   }
 
   if (provider === 'ollama') {
@@ -256,7 +324,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       throw new Error(`Ollama API error (${res.status}): ${errText.slice(0, 300)}`);
     }
     const data = (await res.json()) as { message?: { content?: string } };
-    return { rawOutput: data.message?.content ?? '', modelUsed };
+    return { rawOutput: data.message?.content ?? '', modelUsed, context };
   }
 
   throw new Error(`Unsupported provider: ${provider}`);
