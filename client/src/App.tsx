@@ -93,10 +93,16 @@ const MODE_OPTIONS: Array<{ id: TaskMode; label: string }> = [
   { id: 'fix', label: 'Fix' },
   { id: 'refactor', label: 'Refactor' },
   { id: 'tests', label: 'Tests' },
-  { id: 'explain', label: 'Annotate' },
+  { id: 'explain', label: 'Explain' },
   { id: 'audit', label: 'Audit' },
+  { id: 'review', label: 'Code review' },
+  { id: 'security', label: 'Security' },
+  { id: 'performance', label: 'Performance' },
+  { id: 'architecture', label: 'Architecture' },
   { id: 'comms', label: 'Comms' },
 ];
+
+const REPORT_TASK_MODES: TaskMode[] = ['audit', 'review', 'security', 'performance', 'architecture', 'comms'];
 
 const STRICTNESS_OPTIONS: Array<{ id: StrictnessMode; label: string }> = [
   { id: 'pure', label: 'Pure Code' },
@@ -194,7 +200,9 @@ export function App() {
   const savedSession = useRef(loadSavedSession()).current;
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<TaskMode>(savedSession?.mode ?? 'generate');
-  const [strictness, setStrictness] = useState<StrictnessMode>(savedSession?.strictness ?? 'pure');
+  const [strictness, setStrictness] = useState<StrictnessMode>(
+    REPORT_TASK_MODES.includes(savedSession?.mode ?? 'generate') ? 'pure' : savedSession?.strictness ?? 'pure'
+  );
   const [communicationStyle, setCommunicationStyle] = useState<CommunicationStyle>(
     savedSession?.communicationStyle ?? 'pair'
   );
@@ -375,6 +383,9 @@ export function App() {
     if (nextMode !== 'generate') {
       setUseActiveContext(true);
     }
+    if (REPORT_TASK_MODES.includes(nextMode)) {
+      setStrictness('pure');
+    }
   };
 
   const submitPrompt = async (overridePrompt?: string, overrideMode?: TaskMode) => {
@@ -431,8 +442,16 @@ export function App() {
       );
 
       if (response.allowed && response.files.length > 0) {
-        setFiles(response.files);
-        setActiveFileIdx(0);
+        if (REPORT_TASK_MODES.includes(response.mode)) {
+          const outputNames = new Set(response.files.map((file) => file.filename));
+          const workspaceFiles = files.filter((file) => !outputNames.has(file.filename));
+          const updatedFiles = [...workspaceFiles, ...response.files];
+          setFiles(updatedFiles);
+          setActiveFileIdx(updatedFiles.length - 1);
+        } else {
+          setFiles(response.files);
+          setActiveFileIdx(0);
+        }
         setEditable(false);
         setSandboxResult(null);
         if (response.analysis) setAstAnalysis(response.analysis);
@@ -831,11 +850,12 @@ export function App() {
                           </select>
                         </label>
                         <label className="block space-y-1.5 text-xs text-zinc-400">
-                          <span>Output format</span>
+                          <span>{REPORT_TASK_MODES.includes(mode) ? 'Output format (report mode)' : 'Output format'}</span>
                           <select
                             value={strictness}
+                            disabled={REPORT_TASK_MODES.includes(mode)}
                             onChange={(event) => setStrictness(event.target.value as StrictnessMode)}
-                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none transition focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             {STRICTNESS_OPTIONS.map((option) => (
                               <option key={option.id} value={option.id}>{option.label}</option>

@@ -36,8 +36,11 @@ const LANGUAGE_MAP: Array<{ lang: string; patterns: RegExp[] }> = [
 ];
 
 const CODING_SIGNALS: Array<{ category: GuardrailCategory; pattern: RegExp; label: string }> = [
-  { category: 'dev_comms', pattern: /\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i, label: 'dev_comms' },
-  { category: 'security_audit', pattern: /\b(audit|security\s*scan|vulnerabilit(y|ies)|xss|sql\s*injection|complexity|static\s*analysis|lint|review\s+(this|the)\s+code)\b/i, label: 'security_audit' },
+  { category: 'dev_comms', pattern: /\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review\s+comment|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i, label: 'dev_comms' },
+  { category: 'architecture', pattern: /\b(architecture\s+(review|map|analysis|diagram)|module\s+boundaries|dependency\s+graph|system\s+design|technical\s+design)\b/i, label: 'architecture' },
+  { category: 'performance', pattern: /\b(performance\s+(review|audit|analysis|profile|profiling)|performance\s+bottleneck|find\s+bottlenecks|hot\s+path|time\s+complexity|space\s+complexity)\b/i, label: 'performance' },
+  { category: 'code_review', pattern: /\b(code\s+review|review\s+(this|the|my)\s+code|review\s+(this|the)\s+pull\s+request)\b/i, label: 'code_review' },
+  { category: 'security_audit', pattern: /\b(security\s+(audit|review|scan)|vulnerabilit(y|ies)|xss|sql\s*injection|static\s*analysis|lint)\b/i, label: 'security_audit' },
   { category: 'debugging', pattern: /\b(fix|debug|bug|error|exception|traceback|stack\s*trace|broken|crash|undefined\s+is\s+not|typeerror|syntaxerror|referenceerror|segfault|failing)\b/i, label: 'debugging' },
   { category: 'testing', pattern: /\b(unit\s*test|test\s*case|tests?|vitest|jest|pytest|mocha|assert|mock|stub|tdd|coverage)\b/i, label: 'testing' },
   { category: 'refactoring', pattern: /\b(refactor|optimize|clean\s*up|simplify|convert\s+to|migrate|type\s+it|add\s+types|memoize|async|concurrent|parallelize)\b/i, label: 'refactoring' },
@@ -73,8 +76,12 @@ export function detectLanguage(prompt: string, activeCode?: string, explicitLang
 
 export function inferTaskMode(prompt: string, explicitMode?: TaskMode): TaskMode {
   if (explicitMode) return explicitMode;
-  if (/\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i.test(prompt)) return 'comms';
-  if (/\b(audit|security\s*scan|vulnerabilit(y|ies)|complexity|static\s*analysis|review\s+(this|the)\s+code)\b/i.test(prompt)) return 'audit';
+  if (/\b(pr\s+description|pull\s+request\s+(description|summary)|commit\s+message|conventional\s+commit|release\s+notes|changelog|api\s+docs?|code\s+review\s+comment|review\s+comment|slack\s+(status|update)|team\s+update|engineering\s+(email|update)|architecture\s+doc|standup\s+update)\b/i.test(prompt)) return 'comms';
+  if (/\b(architecture\s+(review|map|analysis|diagram)|module\s+boundaries|dependency\s+graph|system\s+design|technical\s+design)\b/i.test(prompt)) return 'architecture';
+  if (/\b(performance\s+(review|audit|analysis|profile|profiling|bottlenecks?)|(?:find|identify|detect)\s+(?:performance\s+)?bottlenecks?|hot\s+path|time\s+complexity|space\s+complexity)\b/i.test(prompt)) return 'performance';
+  if (/\b(security\s+(review|scan)|vulnerabilit(y|ies)|xss|sql\s*injection)\b/i.test(prompt) && !/\baudit\b/i.test(prompt)) return 'security';
+  if (/\b(code\s+review|review\s+(this|the|my)\s+code|review\s+(this|the)\s+pull\s+request)\b/i.test(prompt)) return 'review';
+  if (/\b(audit|static\s*analysis|lint|complexity)\b/i.test(prompt)) return 'audit';
   if (/\b(fix|debug|bug|error|broken|traceback|stack\s*trace|failing)\b/i.test(prompt)) return 'fix';
   if (/\b(test|unit\s*test|pytest|vitest|jest|spec)\b/i.test(prompt)) return 'tests';
   if (/\b(refactor|optimize|clean\s*up|simplify|convert\s+to|add\s+types)\b/i.test(prompt)) return 'refactor';
@@ -165,6 +172,36 @@ export function evaluateGuardrail(params: {
       inferredMode,
       reason: 'Creative prose / non-engineering request rejected. CodeOnly AI outputs software code only.',
       matchedSignals: ['creative_non_coding'],
+    };
+  }
+
+  const analysisModeCategory: Partial<Record<TaskMode, GuardrailCategory>> = {
+    review: 'code_review',
+    security: 'security_audit',
+    performance: 'performance',
+    architecture: 'architecture',
+  };
+  const needsSourceCode = ['review', 'security', 'performance', 'architecture'].includes(inferredMode);
+  if (needsSourceCode && !params.activeCode?.trim()) {
+    return {
+      allowed: false,
+      category: analysisModeCategory[inferredMode] ?? 'algorithm',
+      confidence: 0.94,
+      detectedLanguage,
+      inferredMode,
+      reason: 'This analysis mode requires active source code or imported project files. Open a source file or import a project, then run the review again.',
+      matchedSignals: [`missing_source_context:${inferredMode}`],
+    };
+  }
+  if (needsSourceCode && params.activeCode?.trim()) {
+    return {
+      allowed: true,
+      category: analysisModeCategory[inferredMode] ?? 'algorithm',
+      confidence: 0.94,
+      detectedLanguage,
+      inferredMode,
+      reason: 'Source code is available for the selected static analysis task.',
+      matchedSignals: [`source_analysis:${inferredMode}`, 'active_code_context'],
     };
   }
 

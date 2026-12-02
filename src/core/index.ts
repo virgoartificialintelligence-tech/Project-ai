@@ -31,19 +31,20 @@ export { DEFAULT_MODELS } from './providers.js';
 
 export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateResponse> {
   const startedAt = Date.now();
-  const strictness = request.strictness ?? 'pure';
   const communicationStyle = request.communicationStyle ?? 'strict';
   const provider = request.provider ?? 'local';
 
   const guardrail = evaluateGuardrail({
     prompt: request.prompt,
-    activeCode: request.activeCode,
+    activeCode: request.activeCode?.trim() || request.projectFiles?.map((file) => file.content).join('\n'),
     history: request.history,
     explicitMode: request.mode,
     explicitLanguage: request.language,
   });
 
   const mode = request.mode ?? guardrail.inferredMode;
+  const reportMode = ['audit', 'review', 'security', 'performance', 'architecture', 'comms'].includes(mode);
+  const strictness = reportMode ? 'pure' : request.strictness ?? 'pure';
   const primaryLanguage =
     request.language && request.language !== 'auto'
       ? request.language.toLowerCase()
@@ -98,7 +99,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   let healedIssues = 0;
   const steps = [...(providerResult.steps ?? [`Provider: ${provider} (${providerResult.modelUsed})`])];
 
-  if (strictness !== 'diff' && mode !== 'audit' && mode !== 'comms') {
+  if (strictness !== 'diff' && !reportMode) {
     for (const file of enforced.files) {
       if (['typescript', 'ts', 'tsx', 'javascript', 'js', 'jsx'].includes(file.language)) {
         const preCheck = analyzeCode(file.content, file.language);

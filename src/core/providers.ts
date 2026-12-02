@@ -72,6 +72,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       language: params.language,
       activeCode: params.activeCode,
       activeFilename: params.activeFilename,
+      projectFiles: params.projectFiles,
     });
     return {
       rawOutput: localResult.rawOutput,
