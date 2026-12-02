@@ -91,6 +91,8 @@ export function buildRepairPrompt(params: {
   mode: TaskMode;
   attempt: number;
   originalPrompt: string;
+  minimalRepair?: boolean;
+  avoidRules?: string[];
 }): string {
   const failedChecks = params.verification.checks.filter(
     (check) => check.status === 'failed' || check.status === 'warned'
@@ -117,6 +119,14 @@ export function buildRepairPrompt(params: {
     '- Return only the corrected code for this file, no commentary.',
     '- Preserve the public API (exported names and signatures) unless a problem requires changing it.',
     '- Do not introduce new dependencies.',
+    ...(params.minimalRepair
+      ? [
+          '- Make the SMALLEST edit that fixes the listed problems. Keep every other line byte-identical.',
+        ]
+      : []),
+    ...(params.avoidRules && params.avoidRules.length > 0
+      ? [`- Do not reintroduce these problems: ${params.avoidRules.join(', ')}.`]
+      : []),
     '',
     'Current code:',
     '```' + params.language,
@@ -147,6 +157,12 @@ export interface RepairOptions {
   enabled?: boolean;
   /** Analysis of the starting files, to avoid recomputing. */
   initialAnalysis?: CodeAnalysis;
+  /** Learned: extra deterministic heal rounds before spending a model call. */
+  healRounds?: number;
+  /** Learned: ask for the smallest possible edit instead of a full rewrite. */
+  minimalRepair?: boolean;
+  /** Learned: rules the fixer cannot repair, to warn the model about. */
+  avoidRules?: string[];
 }
 
 /**
@@ -234,6 +250,8 @@ export async function repairGeneratedCode(
       mode: options.mode,
       attempt: round,
       originalPrompt: options.originalPrompt,
+      minimalRepair: options.minimalRepair,
+      avoidRules: options.avoidRules,
     });
 
     let repaired: ProviderCallResult;
