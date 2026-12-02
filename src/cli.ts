@@ -17,6 +17,7 @@ interface CliOptions {
   language: string;
   provider: ProviderType;
   filePath?: string;
+  referenceRepo?: string;
   write: boolean;
   prompt: string;
 }
@@ -29,6 +30,7 @@ function parseArgs(argv: string[]): CliOptions {
   let language = 'auto';
   let provider: ProviderType = 'local';
   let filePath: string | undefined;
+  let referenceRepo: string | undefined;
   let write = false;
   const promptParts: string[] = [];
 
@@ -58,6 +60,7 @@ function parseArgs(argv: string[]): CliOptions {
       if (!PROVIDER_TYPES.includes(value as ProviderType)) invalid('--provider', value, PROVIDER_TYPES);
       provider = value as ProviderType;
     } else if (a === '--file' && args[i + 1]) filePath = args[++i];
+    else if (a === '--reference-repo' && args[i + 1]) referenceRepo = args[++i];
     else if (a === '--write') write = true;
     else if (a === '--chat' || a === '--assistant') mode = 'chat';
     else promptParts.push(a);
@@ -70,6 +73,7 @@ function parseArgs(argv: string[]): CliOptions {
     language,
     provider,
     filePath,
+    referenceRepo,
     write,
     prompt: promptParts.join(' ').trim(),
   };
@@ -123,6 +127,7 @@ async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>, h
     provider: opts.provider,
     activeCode,
     activeFilename,
+    referenceRepoUrl: opts.referenceRepo,
   });
 
   if (!res.allowed) {
@@ -132,6 +137,14 @@ async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>, h
 
   if (opts.communicationStyle === 'pair' && res.communication) {
     console.error(`[Pair] ${res.communication.message}`);
+  }
+
+  if (res.reference) {
+    console.error(
+      `// Reference concepts: ${res.reference.repository} — ` +
+        `${res.reference.concepts.map((concept) => concept.name).join(', ') || 'none'}`
+    );
+    console.error('// Reference source was not imported; only high-level concepts were used.');
   }
 
   // Report verification on stderr so piped stdout stays clean for code output.

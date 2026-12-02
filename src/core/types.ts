@@ -32,6 +32,46 @@ export interface ConversationTurn {
   content: string;
 }
 
+/**
+ * A reusable idea extracted from a reference repository.
+ *
+ * This is deliberately a structured, bounded description rather than a copy of
+ * the repository's source. `adaptation` tells the generator how to apply the
+ * idea to the user's own task; `evidence` only records where the idea was seen.
+ */
+export interface ReferenceConcept {
+  id: string;
+  name: string;
+  category: 'architecture' | 'technology' | 'pattern' | 'quality' | 'workflow';
+  summary: string;
+  adaptation: string;
+  evidence: string[];
+  /** Task words that make this concept relevant to local-engine generation. */
+  signals?: string[];
+  /** Optional trigger phrase for the deterministic local code synthesizer. */
+  localHint?: string;
+}
+
+export interface ReferenceRepositoryAnalysis {
+  repository: {
+    owner: string;
+    name: string;
+    fullName: string;
+    url: string;
+    description: string;
+    defaultBranch: string;
+    primaryLanguage: string | null;
+    license: string | null;
+    stars: number;
+    topics: string[];
+  };
+  /** Generated from detected facts; never a verbatim README/code excerpt. */
+  summary: string;
+  concepts: ReferenceConcept[];
+  filesInspected: Array<{ path: string; reason: string; truncated: boolean }>;
+  warnings: string[];
+}
+
 export interface GenerateRequest {
   prompt: string;
   mode?: TaskMode;
@@ -46,6 +86,12 @@ export interface GenerateRequest {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
+  /**
+   * Reference concepts extracted from a public repository. The server can also
+   * accept `referenceRepoUrl` and perform the inspection itself.
+   */
+  referenceAnalysis?: ReferenceRepositoryAnalysis;
+  referenceRepoUrl?: string;
 }
 
 /** General-purpose conversation is deliberately separate from code generation. */
@@ -131,6 +177,17 @@ export interface GenerateResponse {
     repairRounds?: number;
     /** True when repair ended with no blocking problems. */
     converged?: boolean;
+  };
+  /** Reference repository concepts that informed this run (never copied source). */
+  reference?: {
+    repository: string;
+    url: string;
+    license: string | null;
+    summary: string;
+    concepts: ReferenceConcept[];
+    filesInspected: number;
+    warnings: string[];
+    guidanceApplied: boolean;
   };
   /** Workspace context chosen for the model, and why. */
   context?: {

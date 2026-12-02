@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { importFromGitHub } from '../src/core/githubImport.js';
+import { analyzeReferenceRepository } from '../src/core/referenceRepo.js';
 import { messageForError, statusForError } from '../src/core/errors.js';
 import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runChatAssistant, runCodeOnlyAI } from '../src/core/index.js';
 import { checkRateLimit, getClientIp } from '../src/core/rateGuard.js';
-import { parseChatRequest, parseGenerateRequest } from '../src/core/validation.js';
+import { parseChatRequest, parseGenerateRequest, parseReferenceRepoRequest } from '../src/core/validation.js';
 
 const PORT = Number(process.env.PORT || 5173);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -21,7 +22,7 @@ async function createApp() {
     res.json({
       status: 'ok',
       engine: 'Project AI',
-      capabilities: ['general-chat', 'guarded-code-generation', 'code-analysis'],
+      capabilities: ['general-chat', 'guarded-code-generation', 'code-analysis', 'reference-repo-concepts'],
       providers: Object.keys(DEFAULT_MODELS),
       defaultModels: DEFAULT_MODELS,
       envKeysConfigured: {
@@ -65,6 +66,22 @@ async function createApp() {
       return res.json(analyzeCode(code, language, { filename, projectFiles }));
     } catch (error) {
       return res.status(400).json({ error: messageForError(error, 'Analysis failed') });
+    }
+  });
+
+  app.post('/api/reference-repo', async (req, res) => {
+    const rl = checkRateLimit(`ref:${getClientIp(req)}`, 20, 60_000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
+    }
+    try {
+      const request = parseReferenceRepoRequest(req.body);
+      const result = await analyzeReferenceRepository(request);
+      return res.json(result);
+    } catch (error) {
+      return res
+        .status(statusForError(error, 400))
+        .json({ error: messageForError(error, 'Reference repository analysis failed') });
     }
   });
 

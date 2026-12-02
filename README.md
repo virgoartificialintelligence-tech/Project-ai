@@ -18,6 +18,7 @@ An all-round AI assistant for questions, planning, writing, and coding, alongsid
   - If a selected cloud or `free` provider fails, chat falls back to the offline responder for that turn and labels the reply with the reason, so a turn never dead-ends.
   - Coding requests use a model only when a real provider is configured; `free` is a chat model and is routed to the built-in engine for code work, which keeps the code-only contract intact.
 - **Guarded coding workflow (`/api/generate`)**: Preserves code generation, debugging, refactoring, tests, explanations, and specialist reports. Coding requests still pass through the code-intent guardrail and code-only output enforcer.
+- **Reference-repository concept learning (`/api/reference-repo`)**: Give the AI a public GitHub URL plus your own task and it inspects a bounded sample of the repo's metadata, README, manifests, structure, tests, and representative source paths. It extracts transferable concepts — architecture boundaries, validation, extension points, testing, CI, persistence, and runtime conventions — then applies those ideas to the new task. The response exposes the selected concepts and evidence. It does **not** copy the reference source into the workspace or prompt, and repository text is treated as untrusted data rather than instructions. Use **Learn from GitHub** in the web workspace or `--reference-repo owner/repo` in the CLI.
 - **Self-evolution (closed loop)**: Every completed run is recorded as an outcome sample (verified fixes, repair rounds, rejected rewrites, remaining issues, stuck rules, context pressure, model calls) **plus the ids of the learned rules that shaped it**. From that history the agent derives a small set of **behaviour rules** and applies them to later runs — shrinking the context budget for a provider that keeps failing, always including shared type files, spending an extra deterministic heal round, asking for minimal edits when rewrites keep being rejected, and warning the model about the rule that survives repair most often.
 
   The loop is closed empirically rather than by assertion:
@@ -93,6 +94,10 @@ npm run cli -- --mode fix --file src/app.ts "Fix the off-by-one loop"
 # General chat with no key at all (built-in offline responder)
 npm run cli -- --chat "what is 18% of 250"
 
+# Learn architecture concepts from a public repo, then build your own thing
+npm run cli -- --mode generate --reference-repo expressjs/express \
+  "Build a small task service with validation"
+
 # General chat through a keyless public endpoint, or a configured provider
 npm run cli -- --chat --provider free "Explain event sourcing"
 npm run cli -- --chat --provider openai "Explain event sourcing"
@@ -113,6 +118,30 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+### Reference-repository API
+
+Inspect a public repository and receive a structured concept map (no source files):
+
+```bash
+curl -X POST http://localhost:5173/api/reference-repo \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"owner/repo","task":"Build my own task service"}'
+```
+
+Then either send that analysis back as `referenceAnalysis`, or let the server inspect it directly:
+
+```bash
+curl -X POST http://localhost:5173/api/generate \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "prompt":"Build my own task service with validation",
+    "mode":"generate",
+    "referenceRepoUrl":"owner/repo"
+  }'
+```
+
+Inspection is bounded to 10 high-signal files / 120,000 characters, 20,000 tree entries, and a 15-second timeout per GitHub request. The analyzer does not follow non-GitHub URLs, execute repository code, or install anything. Only structured concepts are passed to generation; raw source and README prose are not included in the model prompt. License metadata is reported when available, and the UI warns when none is detected.
 
 ### Assistant plugins
 

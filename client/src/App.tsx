@@ -9,6 +9,7 @@ import {
   Eye,
   FileCode2,
   FolderGit2,
+  Lightbulb,
   Mic,
   MicOff,
   Play,
@@ -32,13 +33,16 @@ import type {
   GenerateResponse,
   GuardrailResult,
   ProviderType,
+  ReferenceRepositoryAnalysis,
   StrictnessMode,
   TaskMode,
 } from '../../src/core/types';
+import { normalizeReferenceAnalysis } from '../../src/core/referenceValidation';
 import {
   clearLearning,
   hydrateLearning,
   localAnalyze,
+  localAnalyzeReferenceRepo,
   localChat,
   localGenerateWithProgress,
   localGuardrail,
@@ -207,6 +211,7 @@ function loadSavedSession(): {
   mode: ComposerMode;
   strictness: StrictnessMode;
   communicationStyle: CommunicationStyle;
+  referenceAnalysis: ReferenceRepositoryAnalysis | null;
 } | null {
   // Corrupt or half-written sessions from an older build must not crash the app.
   const parsed = safeReadJson<{
@@ -216,6 +221,7 @@ function loadSavedSession(): {
     mode?: unknown;
     strictness?: unknown;
     communicationStyle?: unknown;
+    referenceAnalysis?: unknown;
   }>('codeonly_session_v1');
   if (parsed && Array.isArray(parsed.files) && parsed.files.length > 0) {
     const files = parsed.files.filter(
@@ -237,6 +243,13 @@ function loadSavedSession(): {
           typeof entry.prompt === 'string' &&
           Boolean(entry.chatResponse || entry.response || entry.error)
       );
+      let referenceAnalysis: ReferenceRepositoryAnalysis | null = null;
+      try {
+        referenceAnalysis = normalizeReferenceAnalysis(parsed.referenceAnalysis) ?? null;
+      } catch {
+        // A corrupt/legacy reference payload must not take down the session.
+        referenceAnalysis = null;
+      }
       return {
         files,
         activeFileIdx,
@@ -244,6 +257,7 @@ function loadSavedSession(): {
         mode: (parsed.mode as ComposerMode) ?? 'chat',
         strictness: (parsed.strictness as StrictnessMode) ?? 'pure',
         communicationStyle: (parsed.communicationStyle as CommunicationStyle) ?? 'pair',
+        referenceAnalysis,
       };
     }
   }
@@ -316,6 +330,16 @@ export function App() {
   const [githubUrl, setGithubUrl] = useState('');
   const [githubImporting, setGithubImporting] = useState(false);
   const [githubError, setGithubError] = useState('');
+  const [referenceModalOpen, setReferenceModalOpen] = useState(false);
+  const [referenceUrl, setReferenceUrl] = useState(
+    savedSession?.referenceAnalysis?.repository.url ?? ''
+  );
+  const [referenceTask, setReferenceTask] = useState('');
+  const [referenceAnalyzing, setReferenceAnalyzing] = useState(false);
+  const [referenceError, setReferenceError] = useState('');
+  const [referenceAnalysis, setReferenceAnalysis] = useState<ReferenceRepositoryAnalysis | null>(
+    savedSession?.referenceAnalysis ?? null
+  );
 
   const [newFileModalOpen, setNewFileModalOpen] = useState(false);
   const [newFilename, setNewFilename] = useState('');
@@ -406,9 +430,10 @@ export function App() {
         mode,
         strictness,
         communicationStyle,
+        referenceAnalysis,
       })
     );
-  }, [files, activeFileIdx, stream, mode, strictness, communicationStyle]);
+  }, [files, activeFileIdx, stream, mode, strictness, communicationStyle, referenceAnalysis]);
 
   useEffect(() => {
     if (stream.length === 0) return;
@@ -670,6 +695,7 @@ export function App() {
           model: providerConfig.model,
           apiKey: providerConfig.apiKey || undefined,
           baseUrl: providerConfig.baseUrl || undefined,
+          referenceAnalysis: referenceAnalysis ?? undefined,
         },
         (stage) => {
           if (activeRequestIdRef.current === entryId) {
@@ -795,6 +821,38 @@ export function App() {
     } finally {
       setGithubImporting(false);
     }
+  };
+
+  const openReferenceModal = () => {
+    setReferenceError('');
+    setReferenceTask((current) => current || prompt.trim());
+    setReferenceModalOpen(true);
+  };
+
+  const handleAnalyzeReference = async () => {
+    if (!referenceUrl.trim() || referenceAnalyzing) return;
+    setReferenceAnalyzing(true);
+    setReferenceError('');
+    try {
+      const result = await localAnalyzeReferenceRepo({
+        url: referenceUrl.trim(),
+        task: referenceTask.trim() || prompt.trim(),
+      });
+      if (!result.ok) throw new Error(result.error);
+      setReferenceAnalysis(result.data);
+    } catch (err) {
+      setReferenceError(err instanceof Error ? err.message : 'Reference analysis failed');
+    } finally {
+      setReferenceAnalyzing(false);
+    }
+  };
+
+  const handleUseReference = () => {
+    if (!referenceAnalysis) return;
+    setReferenceModalOpen(false);
+    setMode('generate');
+    if (referenceTask.trim()) setPrompt(referenceTask.trim());
+    setMobileTab('terminal');
   };
 
   const handleLoadBuggySample = () => {
@@ -1001,6 +1059,24 @@ export function App() {
                                 </p>
                               )}
 
+                              {response.reference && (
+                                <div className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-3">
+                                  <div className="flex items-center gap-2 text-xs font-medium text-violet-200">
+                                    <Lightbulb className="h-3.5 w-3.5" />
+                                    Concepts adapted from {response.reference.repository}
+                                  </div>
+                                  <p className="mt-1.5 text-[11px] leading-relaxed text-violet-200/70">
+                                    {response.reference.concepts.map((concept) => concept.name).join(' · ') ||
+                                      'No transferable concepts were established.'}
+                                  </p>
+                                  <p className="mt-1 text-[10px] text-violet-200/50">
+                                    {response.reference.filesInspected} files inspected
+                                    {response.reference.license ? ` · ${response.reference.license}` : ' · no license reported'}
+                                    {' · '}Ideas only; no source copied.
+                                  </p>
+                                </div>
+                              )}
+
                               {response.communication?.clarification && (
                                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
                                   <p className="text-sm text-zinc-200">
@@ -1163,6 +1239,30 @@ export function App() {
 
           <div className="shrink-0 border-t border-zinc-800/80 bg-zinc-950 p-3 sm:p-4">
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-2.5 shadow-lg shadow-black/10 focus-within:border-zinc-700">
+              {referenceAnalysis && (
+                <div className="mb-2 flex items-start gap-2 rounded-xl border border-violet-500/25 bg-violet-500/5 px-3 py-2">
+                  <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-300" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-medium text-violet-200">
+                      Learning concepts from {referenceAnalysis.repository.fullName}
+                    </p>
+                    <p className="mt-0.5 text-[10px] leading-relaxed text-violet-200/60">
+                      {referenceAnalysis.concepts.slice(0, 3).map((concept) => concept.name).join(' · ') ||
+                        'No concepts extracted yet'}
+                      {' · '}Only ideas are used, not copied code.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceAnalysis(null)}
+                    className="rounded-md p-1 text-violet-300/70 transition hover:bg-violet-500/10 hover:text-violet-100"
+                    aria-label="Remove reference repository"
+                    title="Remove reference repository"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <textarea
                 rows={2}
                 value={prompt}
@@ -1549,6 +1649,16 @@ export function App() {
                       type="button"
                       onClick={(event) => {
                         event.currentTarget.closest('details')?.removeAttribute('open');
+                        openReferenceModal();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <Lightbulb className="h-3.5 w-3.5" /> Learn from GitHub
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
                         setGithubModalOpen(true);
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
@@ -1785,6 +1895,139 @@ export function App() {
               >
                 Create file
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {referenceModalOpen && (
+        <div
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setReferenceModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reference-modal-title"
+            className="max-h-[90dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-violet-300" />
+                <h2 id="reference-modal-title" className="text-sm font-semibold text-zinc-100">
+                  Learn from a public GitHub repo
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReferenceModalOpen(false)}
+                aria-label="Close reference repository analysis"
+                className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-sm leading-relaxed text-zinc-400">
+              The AI inspects the repo’s purpose, structure, stack, and engineering practices, then adapts
+              those concepts to <span className="text-zinc-200">your own task</span>. It does not import or copy
+              the repository’s source code.
+            </p>
+            <label className="block space-y-1.5 text-xs text-zinc-400">
+              <span>Public repository</span>
+              <input
+                type="text"
+                autoFocus
+                value={referenceUrl}
+                onChange={(event) => setReferenceUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') void handleAnalyzeReference();
+                  if (event.key === 'Escape') setReferenceModalOpen(false);
+                }}
+                placeholder="https://github.com/owner/repo or owner/repo"
+                aria-label="Reference GitHub repository"
+                className="h-10 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-500 focus:border-violet-500"
+              />
+            </label>
+            <label className="block space-y-1.5 text-xs text-zinc-400">
+              <span>Your own task</span>
+              <textarea
+                rows={3}
+                value={referenceTask}
+                onChange={(event) => setReferenceTask(event.target.value)}
+                placeholder="Example: Build my own task manager API using the useful architectural ideas"
+                aria-label="Your task for reference concepts"
+                className="w-full resize-y rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-500 focus:border-violet-500"
+              />
+            </label>
+            {referenceError && <p className="text-sm text-rose-400">{referenceError}</p>}
+
+            {referenceAnalysis && (
+              <div className="space-y-3 rounded-xl border border-violet-500/20 bg-violet-500/5 p-3.5">
+                <div>
+                  <p className="text-xs font-medium text-violet-100">
+                    {referenceAnalysis.repository.fullName}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-violet-200/70">
+                    {referenceAnalysis.summary}
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {referenceAnalysis.concepts.map((concept) => (
+                    <div key={concept.id} className="rounded-lg border border-violet-500/10 bg-black/20 p-2.5">
+                      <p className="text-xs font-medium text-zinc-100">
+                        {concept.name}
+                        <span className="ml-2 text-[9px] font-normal uppercase tracking-wide text-violet-300/60">
+                          {concept.category}
+                        </span>
+                      </p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{concept.adaptation}</p>
+                      {concept.evidence.length > 0 && (
+                        <p className="mt-1 truncate text-[10px] text-zinc-600">
+                          Evidence: {concept.evidence.join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] leading-relaxed text-zinc-500">
+                  {referenceAnalysis.filesInspected.length} files inspected
+                  {referenceAnalysis.repository.license
+                    ? ` · License: ${referenceAnalysis.repository.license}`
+                    : ' · No license reported; do not copy code'}
+                  {referenceAnalysis.warnings.length > 0
+                    ? ` · ${referenceAnalysis.warnings.join(' ')}`
+                    : ''}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReferenceModalOpen(false)}
+                className="rounded-lg border border-zinc-800 px-3 py-2 text-xs text-zinc-300 transition hover:bg-zinc-900"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAnalyzeReference()}
+                disabled={referenceAnalyzing || !referenceUrl.trim()}
+                className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {referenceAnalyzing ? 'Inspecting…' : referenceAnalysis ? 'Inspect again' : 'Analyze concepts'}
+              </button>
+              {referenceAnalysis && (
+                <button
+                  type="button"
+                  onClick={handleUseReference}
+                  className="rounded-lg bg-violet-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-violet-300"
+                >
+                  Use concepts in my task
+                </button>
+              )}
             </div>
           </div>
         </div>
