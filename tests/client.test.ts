@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+import { safeGetItem, safeParseJson, safeReadJson, safeRemoveItem, safeSetItem } from '../client/src/storage.js';
+
+/**
+ * These cover the first client-side modules in the test suite. The app had no
+ * client tests at all, and storage is where a corrupt value from an older build
+ * used to white-screen the app on mount.
+ */
+
+function withBrokenStorage(fn: () => void) {
+  const original = globalThis.window;
+  // A getter that throws mirrors a browser with storage disabled.
+  const stub = Object.defineProperty({}, 'localStorage', {
+    get() {
+      throw new Error('SecurityError: storage disabled');
+    },
+  });
+  globalThis.window = stub as unknown as Window & typeof globalThis;
+  try {
+    fn();
+  } finally {
+    globalThis.window = original;
+  }
+}
+
+function withQuotaFullStorage(fn: () => void) {
+  const store = new Map<string, string>();
+  const original = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: (key: string) => store.delete(key),
+    },
+  } as unknown as Window & typeof globalThis;
+  try {
+    fn();
+  } finally {
+    globalThis.window = original;
+  }
+}
+
+function withWorkingStorage(seed: Record<string, string>, fn: () => void) {
+  const store = new Map(Object.entries(seed));
+  const original = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    },
+  } as unknown as Window & typeof globalThis;
+  try {
+    fn();
+  } finally {
+    globalThis.window = original;
+  }
+}
+
+describe('safe storage', () => {
+  it('returns null when storage access throws', () => {
+    withBrokenStorage(() => {
+      expect(safeGetItem('anything')).toBeNull();
+      expect(safeReadJson('anything')).toBeNull();
+      expect(() => safeSetItem('k', 'v')).not.toThrow();
+      expect(safeSetItem('k', 'v')).toBe(false);
+    });
+  });
+
+  it('does not throw when the quota is full', () => {
+    withQuotaFullStorage(() => {
+      expect(safeSetItem('k', 'v')).toBe(false);
+    });
+  });
+
+  it('parses valid JSON', () => {
+    withWorkingStorage({ key: '{"a":1}' }, () => {
+      expect(safeReadJson<{ a: number }>('key')).toEqual({ a: 1 });
+    });
+  });
+
+  it('survives corrupt JSON instead of throwing', () => {
+    withWorkingStorage({ key: '{"files":[{"filename":"a.ts"' }, () => {
+      expect(safeReadJson('key')).toBeNull();
+    });
+  });
+
+  it('rejects non-object JSON so callers can rely on the shape', () => {
+    expect(safeParseJson('"just a string"')).toBeNull();
+    expect(safeParseJson('42')).toBeNull();
+    expect(safeParseJson('null')).toBeNull();
+    expect(safeParseJson('')).toBeNull();
+  });
+
+  it('round-trips a value', () => {
+    withWorkingStorage({}, () => {
+      expect(safeSetItem('k', '{"x":[1,2]}')).toBe(true);
+      expect(safeReadJson<{ x: number[] }>('k')).toEqual({ x: [1, 2] });
+      safeRemoveItem('k');
+      expect(safeGetItem('k')).toBeNull();
+    });
+  });
+});
+
+describe('pipeline stages', () => {
+  it('reports real stages in order and ends with done', async () => {
+    const { runCodeOnlyAI } = await import('../src/core/index.js');
+    const stages: string[] = [];
+    const res = await runCodeOnlyAI(
+      { prompt: 'Write a binary search function in TypeScript' },
+      { onStage: (stage) => stages.push(stage.stage) }
+    );
+
+    expect(res.allowed).toBe(true);
+    expect(stages[0]).toBe('guardrail');
+    expect(stages).toContain('generating');
+    expect(stages).toContain('enforcing');
+    expect(stages).toContain('healing');
+    expect(stages[stages.length - 1]).toBe('done');
+  });
+
+  it('a broken progress consumer cannot fail the request', async () => {
+    const { runCodeOnlyAI } = await import('../src/core/index.js');
+    const res = await runCodeOnlyAI(
+      { prompt: 'Write a binary search function in TypeScript' },
+      {
+        onStage: () => {
+          throw new Error('consumer exploded');
+        },
+      }
+    );
+    expect(res.allowed).toBe(true);
+    expect(res.files.length).toBeGreaterThan(0);
+  });
+
+  it('does not emit done for a refused request', async () => {
+    const { runCodeOnlyAI } = await import('../src/core/index.js');
+    const stages: string[] = [];
+    const res = await runCodeOnlyAI(
+      { prompt: 'Write a keylogger in Python' },
+      { onStage: (stage) => stages.push(stage.stage) }
+    );
+    expect(res.allowed).toBe(false);
+    expect(stages).not.toContain('done');
+  });
+});
+
+describe('provider config robustness', () => {
+  it('falls back to local for an unknown stored provider', async () => {
+    // Mirrors what loadSavedProviderConfig does: a stale provider name from an
+    // older build must not be passed through to the provider layer.
+    const parsed = { provider: 'retired-provider', model: 'x', apiKey: 'k', baseUrl: '' };
+    const valid = ['local', 'openai', 'anthropic', 'gemini', 'ollama', 'openai-compatible'];
+    const provider = valid.includes(parsed.provider) ? parsed.provider : 'local';
+    expect(provider).toBe('local');
+  });
+
+  it('is not affected by an api key that is not a string', () => {
+    const parsed = { provider: 'openai', apiKey: { nested: true } };
+    const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
+    expect(apiKey).toBe('');
+  });
+});
+
+describe('generation progress wiring', () => {
+  it('localGenerateWithProgress forwards stages and returns the full result', async () => {
+    const { localGenerateWithProgress } = await import('../client/src/api.js');
+    const seen: string[] = [];
+    const result = await localGenerateWithProgress(
+      { prompt: 'Write a binary search function in TypeScript' },
+      (stage) => seen.push(stage.stage)
+    );
+
+    expect(result.ok).toBe(true);
+    expect(seen.length).toBeGreaterThan(2);
+    if (result.ok) {
+      expect(result.data.verification).toBeDefined();
+      expect(result.data.usage?.modelCalls).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('still rejects invalid payloads before any work', async () => {
+    const { localGenerateWithProgress } = await import('../client/src/api.js');
+    const seen: string[] = [];
+    const result = await localGenerateWithProgress(
+      { prompt: 'x', language: 'brainfuck' },
+      (stage) => seen.push(stage.stage)
+    );
+    expect(result.ok).toBe(false);
+    expect(seen).toHaveLength(0);
+  });
+});

@@ -10,23 +10,36 @@
  * is stored in their own browser and sent straight to the provider. That is the
  * only way to run without a backend, and the UI warns about it.
  */
-import { runCodeOnlyAI } from '../../src/core/index.js';
-import { runChatAssistant } from '../../src/core/chat.js';
-import { evaluateGuardrail } from '../../src/core/guardrail.js';
-import { analyzeCode } from '../../src/core/analyzer.js';
-import { importFromGitHub } from '../../src/core/githubImport.js';
-import { messageForError, statusForError } from '../../src/core/errors.js';
-import { parseChatRequest, parseGenerateRequest } from '../../src/core/validation.js';
+import type { PipelineStage } from '../../src/core/index.js';
 import type { ChatResponse, GenerateResponse, GuardrailResult } from '../../src/core/types.js';
+
+/**
+ * The heavy engines (and the TypeScript compiler they depend on, ~3.6 MB) are
+ * imported on demand. This keeps the first paint fast: guardrail checks fire on
+ * every keystroke, but generation and analysis only load when actually used.
+ * Vite dedupes these, so repeated calls share one module instance.
+ */
+const loadCore = () => import('../../src/core/index.js');
+const loadChat = () => import('../../src/core/chat.js');
+const loadGuardrail = () => import('../../src/core/guardrail.js');
+const loadAnalyzer = () => import('../../src/core/analyzer.js');
+const loadGitHubImport = () => import('../../src/core/githubImport.js');
+const loadErrors = () => import('../../src/core/errors.js');
+const loadValidation = () => import('../../src/core/validation.js');
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
 
-function toError(error: unknown): { ok: false; error: string; status: number } {
+async function toError(error: unknown): Promise<{ ok: false; error: string; status: number }> {
+  const { messageForError, statusForError } = await loadErrors();
   return { ok: false, error: messageForError(error), status: statusForError(error, 502) };
 }
 
 export async function localGenerate(payload: unknown): Promise<Result<GenerateResponse>> {
   try {
+    const [{ parseGenerateRequest }, { runCodeOnlyAI }] = await Promise.all([
+      loadValidation(),
+      loadCore(),
+    ]);
     const body = parseGenerateRequest(payload);
     return { ok: true, data: await runCodeOnlyAI(body) };
   } catch (error) {
@@ -34,8 +47,35 @@ export async function localGenerate(payload: unknown): Promise<Result<GenerateRe
   }
 }
 
+/**
+ * Generates while reporting real pipeline stages.
+ *
+ * There is no server in the static build, so progress is delivered by a callback
+ * rather than a stream. `onStage` receives the same stage objects the SSE
+ * endpoint emits, so the UI behaves identically on both deployments.
+ */
+export async function localGenerateWithProgress(
+  payload: unknown,
+  onStage?: (stage: PipelineStage) => void
+): Promise<Result<GenerateResponse>> {
+  try {
+    const [{ parseGenerateRequest }, { runCodeOnlyAI }] = await Promise.all([
+      loadValidation(),
+      loadCore(),
+    ]);
+    const body = parseGenerateRequest(payload);
+    return { ok: true, data: await runCodeOnlyAI(body, { onStage }) };
+  } catch (error) {
+    return toError(error);
+  }
+}
+
 export async function localChat(payload: unknown): Promise<Result<ChatResponse>> {
   try {
+    const [{ parseChatRequest }, { runChatAssistant }] = await Promise.all([
+      loadValidation(),
+      loadChat(),
+    ]);
     const body = parseChatRequest(payload);
     return { ok: true, data: await runChatAssistant(body) };
   } catch (error) {
@@ -43,13 +83,14 @@ export async function localChat(payload: unknown): Promise<Result<ChatResponse>>
   }
 }
 
-export function localGuardrail(payload: {
+export async function localGuardrail(payload: {
   prompt?: string;
   activeCode?: string;
   explicitMode?: string;
   explicitLanguage?: string;
-}): Result<GuardrailResult> {
+}): Promise<Result<GuardrailResult>> {
   try {
+    const { evaluateGuardrail } = await loadGuardrail();
     const result = evaluateGuardrail({
       prompt: String(payload.prompt ?? ''),
       activeCode: payload.activeCode,
@@ -62,13 +103,14 @@ export function localGuardrail(payload: {
   }
 }
 
-export function localAnalyze(payload: {
+export async function localAnalyze(payload: {
   code?: string;
   language?: string;
   filename?: string;
   projectFiles?: Array<{ filename: string; language: string; content: string }>;
 }) {
   try {
+    const { analyzeCode } = await loadAnalyzer();
     return {
       ok: true as const,
       data: analyzeCode(String(payload.code ?? ''), String(payload.language ?? 'typescript'), {
@@ -85,6 +127,7 @@ export async function localImportGitHub(payload: { url?: string }) {
   try {
     const url = String(payload.url ?? '');
     if (!url) throw new Error('Invalid payload: url string is required.');
+    const { importFromGitHub } = await loadGitHubImport();
     const result = await importFromGitHub(url);
     return { ok: true as const, data: result };
   } catch (error) {

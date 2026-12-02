@@ -32,8 +32,40 @@ export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
 export { DEFAULT_MODELS } from './providers.js';
 
-export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateResponse> {
+/** A real pipeline stage, reported to streaming callers as it happens. */
+export interface PipelineStage {
+  stage:
+    | 'guardrail'
+    | 'context'
+    | 'generating'
+    | 'enforcing'
+    | 'healing'
+    | 'repairing'
+    | 'verifying'
+    | 'done';
+  message: string;
+  /** 0..1 where meaningful; omitted when a stage has no measurable progress. */
+  progress?: number;
+}
+
+export interface RunOptions {
+  /** Called as each stage begins. Never throws into the pipeline. */
+  onStage?: (stage: PipelineStage) => void;
+}
+
+export async function runCodeOnlyAI(
+  request: GenerateRequest,
+  options: RunOptions = {}
+): Promise<GenerateResponse> {
   const startedAt = Date.now();
+  const emit = (stage: PipelineStage) => {
+    try {
+      options.onStage?.(stage);
+    } catch {
+      // A broken progress consumer must never fail the request.
+    }
+  };
+  emit({ stage: 'guardrail', message: 'Checking the request against the guardrail', progress: 0.05 });
   const communicationStyle = request.communicationStyle ?? 'strict';
   const provider = request.provider ?? 'local';
 
@@ -74,6 +106,12 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     };
   }
 
+  emit({ stage: 'context', message: 'Selecting workspace context', progress: 0.15 });
+  emit({
+    stage: 'generating',
+    message: `Generating with ${provider}`,
+    progress: 0.3,
+  });
   const providerResult = await callCodingProvider({
     provider,
     model: request.model,
@@ -90,6 +128,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     history: request.history,
   });
 
+  emit({ stage: 'enforcing', message: 'Enforcing code-only output', progress: 0.55 });
   const enforced = enforceCodeOnly({
     rawOutput: providerResult.rawOutput,
     fallbackLanguage: primaryLanguage,
@@ -112,6 +151,7 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     // Explain mode should describe the input, not silently rewrite it.
     enabled: strictness !== 'diff' && !reportMode && mode !== 'explain' && mode !== 'comms',
   });
+  emit({ stage: 'healing', message: 'Applying verified deterministic fixes', progress: 0.65 });
   enforced.files = heal.files;
   // Upstream (local-engine pre-pass) fixes are counted here; the repair loop below
   // adds its own verified fixes, so the total is not double-counted.
@@ -158,6 +198,13 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     mode !== 'comms' &&
     strictness !== 'diff' &&
     providerResult.rawOutput.trim().length > 0;
+  if (repairEnabled) {
+    emit({
+      stage: 'repairing',
+      message: 'Repairing remaining diagnostics with the model',
+      progress: 0.75,
+    });
+  }
   const repair = await repairGeneratedCode(enforced.files, {
     mode,
     originalPrompt: request.prompt,
@@ -186,6 +233,11 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
   steps.push(...repair.steps);
 
   const verification = repair.verification;
+  emit({
+    stage: 'verifying',
+    message: `Verifying output (${verification.status})`,
+    progress: 0.9,
+  });
   steps.push(
     `Verification: ${verification.status}` +
       (verification.checks.some((check) => check.status === 'failed')
@@ -203,6 +255,8 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     rawOutput: providerResult.rawOutput,
     activeCode: request.activeCode,
   });
+
+  emit({ stage: 'done', message: 'Complete', progress: 1 });
 
   return {
     allowed: true,

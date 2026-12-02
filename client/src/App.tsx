@@ -35,12 +35,19 @@ import type {
   StrictnessMode,
   TaskMode,
 } from '../../src/core/types';
-import { localAnalyze, localChat, localGenerate, localGuardrail, localImportGitHub } from './api';
+import {
+  localAnalyze,
+  localChat,
+  localGenerateWithProgress,
+  localGuardrail,
+  localImportGitHub,
+} from './api';
+import { safeReadJson, safeSetItem } from './storage';
 import { AssistantMessage } from './components/AssistantMessage';
 import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
 import { type ProviderConfig, SettingsModal } from './components/SettingsModal';
-import { runInBrowserSandbox, type SandboxExecutionResult } from './sandboxRunner';
+import type { SandboxExecutionResult } from './sandboxRunner';
 import { downloadProjectZip } from './zipExport';
 
 type ComposerMode = 'chat' | TaskMode;
@@ -177,31 +184,63 @@ function loadSavedSession(): {
   strictness: StrictnessMode;
   communicationStyle: CommunicationStyle;
 } | null {
-  try {
-    const raw = localStorage.getItem('codeonly_session_v1');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed.files) && parsed.files.length > 0) {
-      return parsed;
+  // Corrupt or half-written sessions from an older build must not crash the app.
+  const parsed = safeReadJson<{
+    files?: unknown;
+    activeFileIdx?: unknown;
+    stream?: unknown;
+    mode?: unknown;
+    strictness?: unknown;
+    communicationStyle?: unknown;
+  }>('codeonly_session_v1');
+  if (parsed && Array.isArray(parsed.files) && parsed.files.length > 0) {
+    const files = parsed.files.filter(
+      (file): file is GeneratedFile =>
+        Boolean(file) &&
+        typeof (file as GeneratedFile).filename === 'string' &&
+        typeof (file as GeneratedFile).content === 'string'
+    );
+    if (files.length > 0) {
+      return {
+        files,
+        activeFileIdx: typeof parsed.activeFileIdx === 'number' ? parsed.activeFileIdx : 0,
+        stream: Array.isArray(parsed.stream) ? (parsed.stream as StreamEntry[]) : [],
+        mode: (parsed.mode as ComposerMode) ?? 'chat',
+        strictness: (parsed.strictness as StrictnessMode) ?? 'pure',
+        communicationStyle: (parsed.communicationStyle as CommunicationStyle) ?? 'strict',
+      };
     }
-  } catch {
-    // ignore storage errors
   }
   return null;
 }
 
+const VALID_PROVIDERS: ProviderConfig['provider'][] = [
+  'local',
+  'openai',
+  'anthropic',
+  'gemini',
+  'ollama',
+  'openai-compatible',
+] as ProviderConfig['provider'][];
+
 function loadSavedProviderConfig(): ProviderConfig {
-  try {
-    const raw = localStorage.getItem('codeonly_provider_config');
-    if (raw) return JSON.parse(raw) as ProviderConfig;
-  } catch {
-    // ignore storage errors
-  }
-  return {
+  const parsed = safeReadJson<Partial<ProviderConfig>>('codeonly_provider_config');
+  const fallback: ProviderConfig = {
     provider: 'local',
     model: DEFAULT_MODELS.local,
     apiKey: '',
     baseUrl: '',
+  };
+  if (!parsed) return fallback;
+  // A stale config naming a provider we no longer support would break every call.
+  const provider = VALID_PROVIDERS.includes(parsed.provider as ProviderConfig['provider'])
+    ? (parsed.provider as ProviderConfig['provider'])
+    : fallback.provider;
+  return {
+    provider,
+    model: typeof parsed.model === 'string' ? parsed.model : DEFAULT_MODELS[provider],
+    apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+    baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
   };
 }
 
@@ -230,6 +269,10 @@ export function App() {
 
   const [stream, setStream] = useState<StreamEntry[]>(savedSession?.stream ?? []);
   const [loading, setLoading] = useState(false);
+  const [currentStage, setCurrentStage] = useState<string | null>(null);
+  // Cancelling sets this flag; the in-flight request checks it before applying
+  // its result, so a cancelled turn never overwrites the workspace.
+  const cancelRef = useRef(false);
   const [liveGuardrail, setLiveGuardrail] = useState<GuardrailResult | null>(null);
 
   // Voice Input & Audio Output State
@@ -254,28 +297,25 @@ export function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('codeonly_provider_config', JSON.stringify(providerConfig));
+      safeSetItem('codeonly_provider_config', JSON.stringify(providerConfig));
     } catch {
       // ignore
     }
   }, [providerConfig]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        'codeonly_session_v1',
-        JSON.stringify({
-          files,
-          activeFileIdx,
-          stream: stream.slice(-20),
-          mode,
-          strictness,
-          communicationStyle,
-        })
-      );
-    } catch {
-      // ignore quota errors
-    }
+    // safeSetItem swallows quota errors; a large workspace must not break a turn.
+    safeSetItem(
+      'codeonly_session_v1',
+      JSON.stringify({
+        files,
+        activeFileIdx,
+        stream: stream.slice(-20),
+        mode,
+        strictness,
+        communicationStyle,
+      })
+    );
   }, [files, activeFileIdx, stream, mode, strictness, communicationStyle]);
 
   useEffect(() => {
@@ -343,7 +383,7 @@ export function App() {
     }
     const timer = setTimeout(async () => {
       try {
-        const result = localGuardrail({
+        const result = await localGuardrail({
           prompt: trimmed,
           activeCode: useActiveContext || mode !== 'generate' ? activeFile?.content : undefined,
           explicitMode: mode,
@@ -367,7 +407,7 @@ export function App() {
     }
     const timer = setTimeout(async () => {
       try {
-        const result = localAnalyze({
+        const result = await localAnalyze({
             code: activeFile.content,
             language: activeFile.language,
             filename: activeFile.filename,
@@ -459,21 +499,32 @@ export function App() {
         ]);
       const shouldIncludeCode = useActiveContext || codeMode !== 'generate';
 
-      const result = await localGenerate({
-        prompt: text,
-        mode: codeMode,
-        strictness,
-        communicationStyle,
-        language,
-        activeCode: shouldIncludeCode ? activeFile?.content : undefined,
-        activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
-        projectFiles: shouldIncludeCode ? files : undefined,
-        history,
-        provider: providerConfig.provider,
-        model: providerConfig.model,
-        apiKey: providerConfig.apiKey || undefined,
-        baseUrl: providerConfig.baseUrl || undefined,
-      });
+      cancelRef.current = false;
+      setCurrentStage(null);
+      const result = await localGenerateWithProgress(
+        {
+          prompt: text,
+          mode: codeMode,
+          strictness,
+          communicationStyle,
+          language,
+          activeCode: shouldIncludeCode ? activeFile?.content : undefined,
+          activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
+          projectFiles: shouldIncludeCode ? files : undefined,
+          history,
+          provider: providerConfig.provider,
+          model: providerConfig.model,
+          apiKey: providerConfig.apiKey || undefined,
+          baseUrl: providerConfig.baseUrl || undefined,
+        },
+        (stage) => setCurrentStage(stage.message)
+      );
+
+      // A cancelled turn must not apply its result over newer edits.
+      if (cancelRef.current) {
+        setCurrentStage(null);
+        return;
+      }
 
       if (!result.ok) throw new Error(result.error);
 
@@ -536,6 +587,8 @@ export function App() {
     setSandboxOpen(true);
     setSandboxRunning(true);
     try {
+      // Dynamically imported so the TypeScript compiler is not in the initial bundle.
+      const { runInBrowserSandbox } = await import('./sandboxRunner');
       const result = await runInBrowserSandbox(activeFile.content, activeFile.language, files);
       setSandboxResult(result);
     } finally {
@@ -1036,18 +1089,39 @@ export function App() {
                     {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => submitPrompt()}
-                    disabled={loading || !prompt.trim()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Send</span>
-                  </button>
+                  {loading ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelRef.current = true;
+                        setCurrentStage(null);
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
+                      title="Discard this response when it finishes"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Cancel</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => submitPrompt()}
+                      disabled={!prompt.trim()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Send</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
+            {loading && currentStage && mode !== 'chat' && (
+              <p className="mt-2 flex items-center gap-1.5 px-1 text-[11px] text-emerald-300/80">
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                {currentStage}
+              </p>
+            )}
             {mode !== 'chat' && liveGuardrail && prompt.trim() && !liveGuardrail.allowed && (
               <p className="mt-2 px-1 text-[11px] text-amber-300/80">
                 This may be outside the coding scope. Try asking about software or code.
