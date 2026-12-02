@@ -24,9 +24,13 @@ export type { CodeAnalysis, DiagnosticIssue, SymbolInfo } from './analyzer.js';
 export { checkTypeScriptSemantics } from './typeChecker.js';
 export {
   astAddErrorHandling,
+  astAddInputValidation,
   astAddMemoization,
+  astAddRetryWithBackoff,
+  astAddTimingInstrumentation,
   astAutoFix,
   astConvertJsTsToPython,
+  astConvertPythonToTypeScript,
   astMakeAsync,
 } from './astTransformer.js';
 export {

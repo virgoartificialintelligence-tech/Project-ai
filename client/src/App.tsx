@@ -1419,6 +1419,100 @@ export function App() {
 
                 <details className="relative">
                   <summary
+                    aria-label="Advanced coding skills"
+                    title="Advanced coding skills"
+                    className="inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/40 hover:bg-zinc-800"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="hidden sm:inline">Skills</span>
+                  </summary>
+                  <div className="absolute right-0 top-full z-30 mt-2 max-h-[75vh] w-64 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl">
+                    <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      AST Refactor (Active File)
+                    </p>
+                    {[
+                      { label: 'Add input validation guards', prompt: 'Add runtime input validation guards', skillMode: 'refactor' as const },
+                      { label: 'Wrap in try/catch error boundaries', prompt: 'Add error handling with try/catch', skillMode: 'refactor' as const },
+                      { label: 'Add retry with exponential backoff', prompt: 'Add retry with exponential backoff', skillMode: 'refactor' as const },
+                      { label: 'Add memoization cache', prompt: 'Add memoization cache', skillMode: 'refactor' as const },
+                      { label: 'Instrument execution timing', prompt: 'Add timing instrumentation', skillMode: 'refactor' as const },
+                      {
+                        label: activeFile?.language === 'python' ? 'Convert Python → TypeScript' : 'Convert JS/TS → Python',
+                        prompt: activeFile?.language === 'python' ? 'Convert to TypeScript' : 'Convert to Python',
+                        skillMode: 'refactor' as const,
+                      },
+                    ].map((skill) => (
+                      <button
+                        key={skill.label}
+                        type="button"
+                        disabled={loading}
+                        onClick={(event) => {
+                          event.currentTarget.closest('details')?.removeAttribute('open');
+                          setMode(skill.skillMode);
+                          void submitPrompt(skill.prompt, skill.skillMode);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                      >
+                        <span>{skill.label}</span>
+                      </button>
+                    ))}
+
+                    <div className="my-1 border-t border-zinc-800" />
+                    <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Synthesize Blueprints
+                    </p>
+                    {[
+                      { label: 'Circuit Breaker (resilience)', prompt: 'Build a TypeScript Circuit Breaker for fault tolerance' },
+                      { label: 'DAG Task Scheduler (topological sort)', prompt: 'Implement topological sort for a DAG task scheduler in TypeScript' },
+                      { label: 'Finite State Machine (FSM)', prompt: 'Build a typed Finite State Machine in TypeScript' },
+                      { label: 'Disjoint Set (Union-Find)', prompt: 'Implement a Disjoint Set Union-Find data structure in TypeScript' },
+                      { label: 'Cursor Pagination Engine', prompt: 'Implement cursor pagination helper in TypeScript' },
+                      { label: 'Webhook HMAC Verifier', prompt: 'Implement timing-safe HMAC webhook signature verification in TypeScript' },
+                    ].map((blueprint) => (
+                      <button
+                        key={blueprint.label}
+                        type="button"
+                        disabled={loading}
+                        onClick={(event) => {
+                          event.currentTarget.closest('details')?.removeAttribute('open');
+                          setMode('generate');
+                          void submitPrompt(blueprint.prompt, 'generate');
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                      >
+                        <span>{blueprint.label}</span>
+                      </button>
+                    ))}
+
+                    <div className="my-1 border-t border-zinc-800" />
+                    <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Audits & Tests
+                    </p>
+                    {[
+                      { label: 'Security vulnerability audit', prompt: 'Run a security review of this code', skillMode: 'security' as const },
+                      { label: 'Performance bottleneck audit', prompt: 'Run a performance review of this code', skillMode: 'performance' as const },
+                      { label: 'Architecture dependency map', prompt: 'Run an architecture review of this project', skillMode: 'architecture' as const },
+                      { label: 'Generate unit test suite', prompt: 'Write comprehensive unit tests for this code', skillMode: 'tests' as const },
+                    ].map((audit) => (
+                      <button
+                        key={audit.label}
+                        type="button"
+                        disabled={loading}
+                        onClick={(event) => {
+                          event.currentTarget.closest('details')?.removeAttribute('open');
+                          setMode(audit.skillMode);
+                          void submitPrompt(audit.prompt, audit.skillMode);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                      >
+                        <span>{audit.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+
+                <details className="relative">
+                  <summary
                     aria-label="More workspace actions"
                     title="More actions"
                     className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"

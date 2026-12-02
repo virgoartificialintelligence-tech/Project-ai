@@ -242,6 +242,19 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           fixable: false,
         });
       }
+      if (
+        op === ts.SyntaxKind.EqualsToken &&
+        (/(?:\.__proto__|\[['"`]__proto__['"`]\]|\.constructor\.prototype)/.test(node.left.getText(sourceFile)))
+      ) {
+        issues.push({
+          id: `proto-pollution-${getLine(node.getStart(sourceFile))}`,
+          severity: 'error',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'prototype-pollution',
+          message: 'Mutating `__proto__` or `constructor.prototype` risks prototype pollution across object instances.',
+          fixable: false,
+        });
+      }
     } else if (ts.isCallExpression(node)) {
       const exprText = node.expression.getText(sourceFile);
       if (exprText === 'eval' || exprText === 'Function') {
@@ -323,6 +336,30 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           fixable: false,
         });
       }
+      if (
+        /(?:^|\.)createHash$/.test(exprText) &&
+        node.arguments[0] &&
+        ts.isStringLiteral(node.arguments[0]) &&
+        /^(?:md5|sha1)$/i.test(node.arguments[0].text)
+      ) {
+        issues.push({
+          id: `weak-crypto-${getLine(node.getStart(sourceFile))}`,
+          severity: 'warning',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'weak-crypto',
+          message: `Weak cryptographic digest \`${node.arguments[0].text}\` detected; prefer \`sha256\` or \`sha512\`.`,
+          fixable: false,
+        });
+      }
+    } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'RegExp' && enclosingLoop(node)) {
+      issues.push({
+        id: `regex-in-loop-${getLine(node.getStart(sourceFile))}`,
+        severity: 'warning',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'regex-in-loop',
+        message: 'Compiling `new RegExp(...)` inside a loop repeats pattern compilation on every iteration; hoist it outside the loop.',
+        fixable: false,
+      });
     } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'Function') {
       issues.push({
         id: `eval-constructor-${getLine(node.getStart(sourceFile))}`,

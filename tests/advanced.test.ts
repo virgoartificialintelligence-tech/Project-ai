@@ -333,3 +333,159 @@ describe('advanced response surface', () => {
     expect(res.usage?.totalTokens).toBeGreaterThan(0);
   });
 });
+
+describe('advanced coding skills (AST transforms, blueprints, and static analysis)', () => {
+  it('injects runtime input validation guards from TypeScript parameter annotations', async () => {
+    const res = await runCodeOnlyAI({
+      prompt: 'Add runtime input validation guards',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: 'export function createOrder(userId: string, quantity: number, tags: string[]): string {\n  return `${userId}:${quantity}:${tags.length}`;\n}',
+    });
+
+    expect(res.allowed).toBe(true);
+    expect(res.intelligence?.intent).toBe('ast_input_validation');
+    expect(res.rawCode).toContain("typeof userId !== \"string\"");
+    expect(res.rawCode).toContain('!Number.isFinite(quantity)');
+    expect(res.rawCode).toContain('!Array.isArray(tags)');
+    expect(res.rawCode).toContain('throw new TypeError');
+  });
+
+  it('adds exponential backoff retry and execution timing wrappers via AST follow-up skills', async () => {
+    const baseCode = 'export async function fetchProfile(id: string): Promise<string> {\n  return id;\n}';
+
+    const retryRes = await runCodeOnlyAI({
+      prompt: 'Add retry with exponential backoff',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: baseCode,
+    });
+    expect(retryRes.allowed).toBe(true);
+    expect(retryRes.intelligence?.intent).toBe('ast_retry_backoff');
+    expect(retryRes.rawCode).toContain('export async function withRetry');
+    expect(retryRes.rawCode).toContain('retried_fetchProfile');
+
+    const timingRes = await runCodeOnlyAI({
+      prompt: 'Add timing instrumentation',
+      mode: 'refactor',
+      language: 'typescript',
+      activeCode: baseCode,
+    });
+    expect(timingRes.allowed).toBe(true);
+    expect(timingRes.intelligence?.intent).toBe('ast_timing_instrumentation');
+    expect(timingRes.rawCode).toContain('export function withTiming');
+    expect(timingRes.rawCode).toContain('timed_fetchProfile');
+  });
+
+  it('transpiles Python functions with type annotations into TypeScript', async () => {
+    const pyCode = [
+      'def calculate_discount(price: float, rate: float = 0.1) -> float:',
+      '    if rate <= 0:',
+      '        return price',
+      '    return price * (1 - rate)',
+    ].join('\n');
+
+    const tsRes = await runCodeOnlyAI({
+      prompt: 'Convert to TypeScript',
+      mode: 'refactor',
+      language: 'python',
+      activeCode: pyCode,
+    });
+
+    expect(tsRes.allowed).toBe(true);
+    expect(tsRes.intelligence?.intent).toBe('cross_language_transpile_py_to_ts');
+    expect(tsRes.files[0].filename).toBe('main.ts');
+    expect(tsRes.rawCode).toContain('export function calculate_discount(price: number, rate: number = 0.1): number');
+  });
+
+  it('synthesizes Circuit Breaker, FSM, Topological Sort, Disjoint Set, Cursor Pagination, and HMAC Verifier blueprints', async () => {
+    const cbRes = await runCodeOnlyAI({
+      prompt: 'Build a TypeScript Circuit Breaker for fault tolerance',
+    });
+    expect(cbRes.allowed).toBe(true);
+    expect(cbRes.files[0].filename).toBe('circuitBreaker.ts');
+    expect(cbRes.rawCode).toContain('export class CircuitBreaker');
+    expect(cbRes.rawCode).toContain("'HALF_OPEN'");
+
+    const fsmRes = await runCodeOnlyAI({
+      prompt: 'Build a typed Finite State Machine in TypeScript',
+    });
+    expect(fsmRes.allowed).toBe(true);
+    expect(fsmRes.files[0].filename).toBe('stateMachine.ts');
+    expect(fsmRes.rawCode).toContain('export class StateMachine');
+    expect(fsmRes.rawCode).toContain('canTransition(');
+
+    const dagRes = await runCodeOnlyAI({
+      prompt: 'Implement topological sort for a DAG task scheduler in TypeScript',
+    });
+    expect(dagRes.allowed).toBe(true);
+    expect(dagRes.files[0].filename).toBe('dagScheduler.ts');
+    expect(dagRes.rawCode).toContain('export function topologicalSort');
+    expect(dagRes.rawCode).toContain('Cycle detected in DAG dependency graph');
+
+    const dsuRes = await runCodeOnlyAI({
+      prompt: 'Implement a Disjoint Set Union-Find data structure in Python',
+    });
+    expect(dsuRes.allowed).toBe(true);
+    expect(dsuRes.files[0].filename).toBe('disjoint_set.py');
+    expect(dsuRes.rawCode).toContain('class DisjointSet');
+
+    const pageRes = await runCodeOnlyAI({
+      prompt: 'Implement cursor pagination helper in TypeScript',
+    });
+    expect(pageRes.allowed).toBe(true);
+    expect(pageRes.files[0].filename).toBe('pagination.ts');
+    expect(pageRes.rawCode).toContain('export function paginateByCursor');
+
+    const hmacRes = await runCodeOnlyAI({
+      prompt: 'Implement timing-safe HMAC webhook signature verification in TypeScript',
+    });
+    expect(hmacRes.allowed).toBe(true);
+    expect(hmacRes.files[0].filename).toBe('webhookVerifier.ts');
+    expect(hmacRes.rawCode).toContain('verifyWebhookSignature');
+    expect(hmacRes.rawCode).toContain('timingSafeEqual');
+  });
+
+  it('detects prototype pollution, weak crypto digests, and regex compilation inside loops', async () => {
+    const secRes = await runCodeOnlyAI({
+      prompt: 'Run a security review of this code',
+      mode: 'security',
+      language: 'typescript',
+      activeFilename: 'src/crypto.ts',
+      activeCode: [
+        "import crypto from 'node:crypto';",
+        'export function unsafeMerge(target: any, payload: any) {',
+        '  target.__proto__ = payload;',
+        "  return crypto.createHash('md5').update('secret').digest('hex');",
+        '}',
+      ].join('\n'),
+    });
+
+    expect(secRes.allowed).toBe(true);
+    const secReport = JSON.parse(secRes.files[0].content);
+    expect(secReport.findings.some((f: { rule: string }) => f.rule === 'prototype-pollution')).toBe(true);
+    expect(secReport.findings.some((f: { rule: string }) => f.rule === 'weak-crypto')).toBe(true);
+
+    const perfRes = await runCodeOnlyAI({
+      prompt: 'Run a performance review of this code',
+      mode: 'performance',
+      language: 'typescript',
+      activeFilename: 'src/matcher.ts',
+      activeCode: [
+        'export function matchAll(lines: string[], pattern: string): number {',
+        '  let hits = 0;',
+        '  for (const line of lines) {',
+        "    const rx = new RegExp(pattern, 'i');",
+        '    if (rx.test(line)) hits += 1;',
+        '  }',
+        '  return hits;',
+        '}',
+      ].join('\n'),
+    });
+
+    expect(perfRes.allowed).toBe(true);
+    const perfReport = JSON.parse(perfRes.files[0].content);
+    expect(perfReport.findings.some((f: { rule: string }) => f.rule === 'regex-in-loop')).toBe(true);
+  });
+});
+
