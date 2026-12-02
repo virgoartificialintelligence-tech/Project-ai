@@ -153,6 +153,7 @@ export function checkTypeScriptSemantics(
         continue;
       }
 
+
       const pos = diag.file.getLineAndCharacterOfPosition(diag.start ?? 0);
       const line = pos.line + 1;
       issues.push({
@@ -165,7 +166,13 @@ export function checkTypeScriptSemantics(
       });
     }
 
-    return issues.slice(0, 12);
+    // Keep syntactic (error) diagnostics ahead of less actionable warnings, then
+    // cap the list so analysis payloads stay small.
+    const ranked = issues.sort((a, b) => {
+      const rank = (issue: DiagnosticIssue) => (issue.severity === 'error' ? 0 : 1);
+      return rank(a) - rank(b) || a.line - b.line;
+    });
+    return ranked.slice(0, 25);
   } catch {
     return [];
   }

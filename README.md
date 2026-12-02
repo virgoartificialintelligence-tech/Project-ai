@@ -13,7 +13,8 @@ A general-purpose AI chat assistant alongside a guarded software-engineering wor
 - **Web IDE & browser sandbox (`client/`)**:
   - Multi-file syntax-highlighted code workspace with `Pure Code`, `Code + Comments`, and `Diff` output modes.
   - Safe in-browser Web Worker execution for JavaScript/TypeScript and sandboxed `<iframe>` preview for HTML/CSS/JS.
-- **CLI (`src/cli.ts`)**: Code-focused one-shot and interactive terminal interface.
+- **CLI (`src/cli.ts`)**: Code-focused one-shot and interactive terminal interface, plus `--chat` for general questions through a configured provider.
+- **Input validation**: Every API request is validated before it reaches a provider. Malformed fields, bad history turns, and oversized prompts receive `400`/`413` responses; upstream provider failures receive `502` with a readable reason.
 
 ## Usage
 
@@ -36,12 +37,18 @@ Open **Settings** and select OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-com
 # One-shot code generation (prints pure code to stdout)
 npm run cli -- "Write a binary search function in Python"
 
-# The CLI remains code-only and rejects general chat prompts
-npm run cli -- "Tell me a joke"
+# Run a task against a file; --write saves the result back
+npm run cli -- --mode fix --file src/app.ts "Fix the off-by-one loop"
+
+# General chat through a configured provider (local engine is code-only)
+npm run cli -- --chat --provider openai "Explain event sourcing"
 
 # Interactive code-focused REPL
 npm run cli
 ```
+
+`--mode`, `--strictness`, `--style`, and `--provider` validate their values, and a
+missing `--file` path fails fast with a clear message.
 
 ### Tests, typecheck, and build
 

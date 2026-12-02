@@ -1,7 +1,6 @@
 import { analyzeCode } from './analyzer.js';
 import { astAutoFix } from './astTransformer.js';
 import { buildCommunicationPayload } from './communication.js';
-import { runChatAssistant } from './chat.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';

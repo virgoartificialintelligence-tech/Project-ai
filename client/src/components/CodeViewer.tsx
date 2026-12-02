@@ -10,6 +10,29 @@ interface CodeViewerProps {
   onChange: (nextCode: string) => void;
 }
 
+/**
+ * Splits highlighted HTML into per-line fragments. Highlight.js can emit a span
+ * that opens on one line and closes several lines later (block comments,
+ * template strings). Naively splitting on "\n" leaves those later rows with
+ * unbalanced markup, which breaks the table layout. Close every open span at a
+ * line break and reopen it on the next line.
+ */
+export function splitHighlightedLines(html: string): string[] {
+  const lines = html.split('\n');
+  const openStack: string[] = [];
+  return lines.map((line) => {
+    const prefix = openStack.map((tag) => tag).join('');
+    const tagRegex = /<(\/?)span\b[^>]*>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tagRegex.exec(line)) !== null) {
+      if (match[1] === '/') openStack.pop();
+      else openStack.push(match[0]);
+    }
+    const suffix = '</span>'.repeat(openStack.length);
+    return `${prefix}${line}${suffix}`;
+  });
+}
+
 export function CodeViewer({ code, language, editable, issues = [], onChange }: CodeViewerProps) {
   const isDiff = language === 'diff';
 
@@ -41,7 +64,7 @@ export function CodeViewer({ code, language, editable, issues = [], onChange }: 
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
     }
-    return html.split('\n');
+    return splitHighlightedLines(html);
   }, [code, language, isDiff]);
 
   if (editable) {

@@ -1,17 +1,18 @@
+import { messageForError, statusForError } from '../src/core/errors.js';
 import { runChatAssistant } from '../src/core/index.js';
 import { checkRateLimit, getClientIp } from '../src/core/rateGuard.js';
-import type { ChatRequest } from '../src/core/types.js';
+import { parseChatRequest } from '../src/core/validation.js';
 
-function parseBody(req: any): Partial<ChatRequest> {
+function parseBody(req: any): unknown {
   if (!req.body) return {};
   if (typeof req.body === 'string') {
     try {
-      return JSON.parse(req.body) as Partial<ChatRequest>;
+      return JSON.parse(req.body);
     } catch {
       return {};
     }
   }
-  return req.body as Partial<ChatRequest>;
+  return req.body;
 }
 
 export default async function handler(req: any, res: any) {
@@ -25,17 +26,10 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const body = parseBody(req) as ChatRequest;
-    if (!body || typeof body.prompt !== 'string') {
-      return res.status(400).json({ error: 'Invalid payload: prompt string is required.' });
-    }
-    if (body.prompt.length > 24_000) {
-      return res.status(413).json({ error: 'Message exceeds 24KB limit.' });
-    }
+    const body = parseChatRequest(parseBody(req));
     const result = await runChatAssistant(body);
     return res.status(200).json(result);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unexpected server error';
-    return res.status(502).json({ error: message });
+    return res.status(statusForError(error, 502)).json({ error: messageForError(error) });
   }
 }

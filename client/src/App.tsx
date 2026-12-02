@@ -168,6 +168,22 @@ function inferLanguageFromFilename(filename: string): string {
   return map[ext] ?? 'typescript';
 }
 
+/**
+ * Reads a JSON response without assuming the server always returned JSON. Proxy
+ * and gateway failures return HTML, where `res.json()` would throw a confusing
+ * "Unexpected token '<'" instead of a useful message.
+ */
+async function readJsonResponse(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text().catch(() => '');
+  if (!text) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return { error: text.slice(0, 300) };
+  }
+}
+
 function loadSavedSession(): {
   files: GeneratedFile[];
   activeFileIdx: number;
@@ -445,10 +461,10 @@ export function App() {
             baseUrl: providerConfig.baseUrl || undefined,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        const data = await readJsonResponse(res);
+        if (!res.ok) throw new Error(String(data.error || `Request failed (${res.status})`));
 
-        const chatResponse = data as ChatResponse;
+        const chatResponse = data as unknown as ChatResponse;
         setStream((prev) => prev.map((item) =>
           item.id === entryId ? { ...item, chatResponse } : item
         ));
@@ -486,17 +502,17 @@ export function App() {
         }),
       });
 
-      const data = await res.json();
+      const data = await readJsonResponse(res);
       if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
+        throw new Error(String(data.error || `Request failed (${res.status})`));
       }
 
-      const response = data as GenerateResponse;
+      const response = data as unknown as GenerateResponse;
       setStream((prev) =>
         prev.map((item) => (item.id === entryId ? { ...item, response } : item))
       );
 
-      if (response.allowed && response.files.length > 0) {
+      if (response.allowed && Array.isArray(response.files) && response.files.length > 0) {
         if (REPORT_TASK_MODES.includes(response.mode)) {
           const outputNames = new Set(response.files.map((file) => file.filename));
           const workspaceFiles = files.filter((file) => !outputNames.has(file.filename));
@@ -584,8 +600,8 @@ export function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: githubUrl.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Import failed');
+      const data = await readJsonResponse(res);
+      if (!res.ok) throw new Error(String(data.error || 'Import failed'));
       if (Array.isArray(data.files) && data.files.length > 0) {
         setFiles(data.files as GeneratedFile[]);
         setActiveFileIdx(0);
@@ -876,7 +892,9 @@ export function App() {
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
+                  // Never submit while an IME (e.g. Japanese/Chinese input) is
+                  // composing: Enter there confirms the candidate, not the message.
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     submitPrompt();
                   }
@@ -1056,6 +1074,25 @@ export function App() {
                 >
                   {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                   <span className="hidden md:inline">{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (files.length <= 1) {
+                      window.alert('The workspace needs at least one file. Add a new file before deleting this one.');
+                      return;
+                    }
+                    if (window.confirm(`Delete ${activeFile?.filename ?? 'this file'}?`)) {
+                      handleDeleteFile(activeFileIdx);
+                    }
+                  }}
+                  disabled={files.length <= 1}
+                  aria-label="Delete file"
+                  title={files.length <= 1 ? 'Keep at least one file' : 'Delete file'}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Delete</span>
                 </button>
                 <button
                   type="button"

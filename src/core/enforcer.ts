@@ -121,22 +121,66 @@ export function enforceCodeOnly(params: {
   const files: GeneratedFile[] = [];
   let proseStrippedLines = 0;
 
-  // Match fenced code blocks ```lang\n...```
-  const fenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-  const matches = [...raw.matchAll(fenceRegex)];
+  // Parse fenced blocks ```lang\n...``` by pairing fence markers in order. This
+  // also recovers a final block that was cut off mid-stream (an unpaired opening
+  // fence) instead of dumping raw markdown into the workspace file.
+  const fencePositions: number[] = [];
+  for (let at = raw.indexOf('```'); at !== -1; at = raw.indexOf('```', at + 3)) {
+    fencePositions.push(at);
+  }
 
-  if (matches.length > 0) {
-    // Count prose lines outside code blocks
-    const outsideText = raw.replace(fenceRegex, '\n').trim();
-    if (outsideText) {
-      proseStrippedLines = outsideText
-        .split('\n')
-        .filter((line) => line.trim().length > 0).length;
+  const blocks: Array<{ lang: string; content: string; outsideBefore: string }> = [];
+  let cursor = 0;
+  for (let f = 0; f + 1 < fencePositions.length; f += 2) {
+    const openAt = fencePositions[f];
+    const closeAt = fencePositions[f + 1];
+    const afterOpen = raw.slice(openAt + 3, closeAt);
+    const newlineIdx = afterOpen.indexOf('\n');
+    const maybeLang = (newlineIdx >= 0 ? afterOpen.slice(0, newlineIdx) : afterOpen).trim();
+    const lang = /^[a-zA-Z0-9_+-]*$/.test(maybeLang) ? normalizeLang(maybeLang, params.fallbackLanguage) : '';
+    const body = newlineIdx >= 0 ? afterOpen.slice(newlineIdx + 1) : '';
+    blocks.push({
+      lang: lang || params.fallbackLanguage,
+      content: body.replace(/\n+$/, ''),
+      outsideBefore: raw.slice(cursor, openAt),
+    });
+    cursor = closeAt + 3;
+  }
+  if (fencePositions.length % 2 === 1) {
+    // Unclosed final fence: keep whatever completed lines were streamed.
+    const openAt = fencePositions[fencePositions.length - 1];
+    const afterOpen = raw.slice(openAt + 3);
+    const newlineIdx = afterOpen.indexOf('\n');
+    if (newlineIdx >= 0) {
+      const maybeLang = afterOpen.slice(0, newlineIdx).trim();
+      const lang = /^[a-zA-Z0-9_+-]*$/.test(maybeLang) ? normalizeLang(maybeLang, params.fallbackLanguage) : '';
+      const body = afterOpen.slice(newlineIdx + 1).replace(/\n+$/, '');
+      if (body.trim()) {
+        blocks.push({
+          lang: lang || params.fallbackLanguage,
+          content: body,
+          outsideBefore: raw.slice(cursor, openAt),
+        });
+        cursor = raw.length;
+      }
     }
+  }
 
-    matches.forEach((match, idx) => {
-      const lang = normalizeLang(match[1], params.fallbackLanguage);
-      let content = match[2].replace(/\n+$/, '');
+  // Count prose lines that live outside any code block.
+  const outerText = blocks.length > 0
+    ? `${blocks.map((block) => block.outsideBefore).join('\n')}\n${raw.slice(cursor)}`
+    : raw;
+  proseStrippedLines = outerText
+    .split('\n')
+    .filter((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !trimmed.startsWith('```');
+    }).length;
+
+  if (blocks.length > 0) {
+    blocks.forEach((block, idx) => {
+      const lang = block.lang;
+      let content = block.content;
       let filename = defaultFilename(lang, idx);
 
       // Check for file header comment on first line: // file: foo.ts or # file: foo.py
@@ -213,14 +257,36 @@ export function enforceCodeOnly(params: {
   return { files, rawCode, proseStrippedLines };
 }
 
+const CONVERSATIONAL_COMMENT =
+  /^(here is|here are|sure[,!]|certainly[,!]|of course[,!]|hope this|let me know|feel free|happy to help|i hope|this code|the above|below is|explanation|summary\b)/i;
+
+/**
+ * Drops comments that are clearly chat filler ("// Here is the code"). Technical
+ * comments such as "# Note that this caches results" are preserved: only
+ * conversational openers are removed, and only the specific prefix, so the
+ * remaining technical note survives on its own line.
+ */
 function stripConversationalComments(code: string): string {
   const lines = code.split('\n');
-  const filtered = lines.filter((line) => {
+  const kept: string[] = [];
+  for (const line of lines) {
     const trimmed = line.trim();
     const commentMatch = trimmed.match(/^(?:\/\/|#|--)\s*(.+)$/);
-    if (!commentMatch) return true;
-    const body = commentMatch[1];
-    return !/^(here is|sure|certainly|hope this|let me know|note:|note that)/i.test(body);
-  });
-  return filtered.join('\n').trim();
+    if (!commentMatch) {
+      kept.push(line);
+      continue;
+    }
+    if (!CONVERSATIONAL_COMMENT.test(commentMatch[1])) {
+      kept.push(line);
+      continue;
+    }
+    // "// Here is the code" is removed; "// Note that X" keeps the technical body.
+    const noteBody = commentMatch[1].replace(/^(?:note\s*:?\s*|note\s+that\s+)/i, '').trim();
+    const prefix = trimmed.startsWith('--') ? '--' : trimmed.startsWith('//') ? '//' : '#';
+    if (noteBody && noteBody !== commentMatch[1]) {
+      const indent = line.match(/^\s*/)?.[0] ?? '';
+      kept.push(`${indent}${prefix} ${noteBody}`);
+    }
+  }
+  return kept.join('\n').trim();
 }

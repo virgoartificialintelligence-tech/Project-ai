@@ -10,12 +10,13 @@ export function astAutoFix(code: string): AstTransformResult {
   const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
 
   const transformer: ts.TransformerFactory<ts.SourceFile> = (context) => {
+    const factory = context.factory;
     const visit: ts.Visitor = (node) => {
       // var -> let
       if (ts.isVariableDeclarationList(node) && (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0) {
         changes.push('Replaced `var` with block-scoped `let`');
         const visited = ts.visitEachChild(node, visit, context);
-        return context.factory.createVariableDeclarationList(visited.declarations, ts.NodeFlags.Let);
+        return factory.createVariableDeclarationList(visited.declarations, ts.NodeFlags.Let);
       }
 
       // == / != -> === / !==
@@ -37,11 +38,12 @@ export function astAutoFix(code: string): AstTransformResult {
             );
             const left = ts.visitNode(node.left, visit) as ts.Expression;
             const right = ts.visitNode(node.right, visit) as ts.Expression;
-            return context.factory.createBinaryExpression(left, context.factory.createToken(nextOp), right);
+            return factory.createBinaryExpression(left, factory.createToken(nextOp), right);
           }
         }
 
-        // <= arr.length -> < arr.length
+        // `i <= arr.length` is an off-by-one. `i <= arr.length - 1` (and any other
+        // expression ending in `.length`) is legitimate and must not be rewritten.
         if (
           op === ts.SyntaxKind.LessThanEqualsToken &&
           ts.isPropertyAccessExpression(node.right) &&
@@ -50,9 +52,9 @@ export function astAutoFix(code: string): AstTransformResult {
           changes.push('Fixed off-by-one `<= .length` to `< .length`');
           const left = ts.visitNode(node.left, visit) as ts.Expression;
           const right = ts.visitNode(node.right, visit) as ts.Expression;
-          return context.factory.createBinaryExpression(
+          return factory.createBinaryExpression(
             left,
-            context.factory.createToken(ts.SyntaxKind.LessThanToken),
+            factory.createToken(ts.SyntaxKind.LessThanToken),
             right
           );
         }
@@ -64,14 +66,11 @@ export function astAutoFix(code: string): AstTransformResult {
           node.left.name.text === 'innerHTML'
         ) {
           changes.push('Replaced unsafe `.innerHTML` assignment with `.textContent`');
-          const safeLeft = context.factory.createPropertyAccessExpression(
-            node.left.expression,
-            'textContent'
-          );
+          const safeLeft = factory.createPropertyAccessExpression(node.left.expression, 'textContent');
           const right = ts.visitNode(node.right, visit) as ts.Expression;
-          return context.factory.createBinaryExpression(
+          return factory.createBinaryExpression(
             safeLeft,
-            context.factory.createToken(ts.SyntaxKind.EqualsToken),
+            factory.createToken(ts.SyntaxKind.EqualsToken),
             right
           );
         }
@@ -88,9 +87,10 @@ export function astAutoFix(code: string): AstTransformResult {
   let output = printer.printFile(result.transformed[0]);
   result.dispose();
 
-  // Fix unawaited fetch calls if any
+  // Fix unawaited fetch calls if any. The replacer is anchored to assignment
+  // position and skips `await fetch(` so it never produces `await await`.
   if (/=\s*fetch\s*\(/.test(output) && !/await\s+fetch\s*\(/.test(output)) {
-    output = output.replace(/=\s*fetch\s*\(/g, '= await fetch(');
+    output = output.replace(/(=\s*)(?<!await\s+)fetch(\s*\()/g, '$1await fetch$2');
     changes.push('Added missing `await` on `fetch()`');
   }
 

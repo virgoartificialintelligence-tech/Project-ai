@@ -145,7 +145,13 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
       });
     } else if (ts.isVariableStatement(node)) {
       const declList = node.declarationList;
-      if ((declList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0) {
+      // `var` declared directly in a for-loop initializer is intentional loop
+      // scoping and only triggers a false "var in loop" warning; skip it.
+      const parent = node.parent as ts.Node | undefined;
+      const insideForInitializer =
+        parent !== undefined &&
+        (ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent));
+      if ((declList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0 && !insideForInitializer) {
         issues.push({
           id: `var-${getLine(node.getStart(sourceFile))}`,
           severity: 'warning',
@@ -211,7 +217,8 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
       }
       if (
         op === ts.SyntaxKind.LessThanEqualsToken &&
-        node.right.getText(sourceFile).endsWith('.length')
+        ts.isPropertyAccessExpression(node.right) &&
+        node.right.name.text === 'length'
       ) {
         issues.push({
           id: `bounds-${getLine(node.getStart(sourceFile))}`,
@@ -262,7 +269,10 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
         }
       }
 
-      if (/(?:query|execute|exec|execSync|raw|prepare)$/i.test(exprText) && node.arguments[0]) {
+      const isSqlSink =
+        /(?:query|execute|exec|execSync|prepare)$/i.test(exprText) ||
+        /^(?:db|client|pool|conn|connection|sql|database|knex|tx)?.raw$/i.test(exprText);
+      if (isSqlSink && node.arguments[0]) {
         const queryArg = node.arguments[0];
         const queryText = queryArg.getText(sourceFile);
         const isSql = /\b(select|insert|update|delete|replace)\b/i.test(queryText);
@@ -396,6 +406,41 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
   };
 }
 
+/**
+ * Blanks out Python comments and string literals so heuristic security rules do
+ * not flag words like "pickle.loads" that only appear inside a string or comment.
+ * Lengths and indentation are preserved so callers can keep line/column offsets.
+ */
+function stripPythonStringsAndComments(line: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+        out += ch;
+        continue;
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '#') break;
+    out += ch;
+  }
+  return out;
+}
+
 function analyzePython(code: string): CodeAnalysis {
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   const symbols: SymbolInfo[] = [];
@@ -411,6 +456,9 @@ function analyzePython(code: string): CodeAnalysis {
         loopIndents.pop();
       }
     }
+    // Security heuristics run against the line with strings/comments blanked,
+    // while symbol extraction below still uses the raw text.
+    const scannable = stripPythonStringsAndComments(line);
     const loopMatch = line.match(/^(\s*)(?:async\s+)?(?:for|while)\b/);
     if (loopMatch) {
       if (loopIndents.length > 0) {
@@ -425,7 +473,7 @@ function analyzePython(code: string): CodeAnalysis {
       }
       loopIndents.push(loopMatch[1].replace(/\t/g, '    ').length);
     }
-    if (loopIndents.length > 0 && /\bawait\b/.test(line)) {
+    if (loopIndents.length > 0 && /\bawait\b/.test(scannable)) {
       issues.push({
         id: `py-await-in-loop-${lineNum}`,
         severity: 'warning',
@@ -435,6 +483,8 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: false,
       });
     }
+    // SQL sinks are checked against the raw line: the dangerous pattern is an
+    // f-string literal itself, so blanking strings would hide it.
     if (/\.execute\s*\(\s*f[\"'][^\"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"']*\{/i.test(line)) {
       issues.push({
         id: `py-sql-injection-${lineNum}`,
@@ -445,7 +495,7 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: false,
       });
     }
-    if (/\byaml\.load\s*\(/.test(line) && !/SafeLoader|safe_load/.test(line)) {
+    if (/\byaml\.load\s*\(/.test(scannable) && !/SafeLoader|safe_load/.test(scannable)) {
       issues.push({
         id: `py-yaml-load-${lineNum}`,
         severity: 'error',
@@ -455,7 +505,7 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: false,
       });
     }
-    if (/\bpickle\.(?:load|loads)\s*\(/.test(line)) {
+    if (/\bpickle\.(?:load|loads)\s*\(/.test(scannable)) {
       issues.push({
         id: `py-pickle-load-${lineNum}`,
         severity: 'error',
@@ -465,7 +515,7 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: false,
       });
     }
-    if (/\bos\.system\s*\(/.test(line) || /\bsubprocess\.(?:run|Popen|call|check_output)\s*\([^)]*shell\s*=\s*True/.test(line)) {
+    if (/\bos\.system\s*\(/.test(scannable) || /\bsubprocess\.(?:run|Popen|call|check_output)\s*\([^)]*shell\s*=\s*True/.test(scannable)) {
       issues.push({
         id: `py-command-injection-${lineNum}`,
         severity: 'warning',
@@ -525,7 +575,7 @@ function analyzePython(code: string): CodeAnalysis {
         complexity: 1,
       });
     }
-    if (/==\s*None\b|!=\s*None\b/.test(line)) {
+    if (/==\s*None\b|!=\s*None\b/.test(scannable)) {
       issues.push({
         id: `py-none-${lineNum}`,
         severity: 'warning',
@@ -535,7 +585,7 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: true,
       });
     }
-    if (/\beval\s*\(|\bexec\s*\(/.test(line)) {
+    if (/\beval\s*\(|\bexec\s*\(/.test(scannable)) {
       issues.push({
         id: `py-eval-${lineNum}`,
         severity: 'error',
@@ -545,7 +595,7 @@ function analyzePython(code: string): CodeAnalysis {
         fixable: false,
       });
     }
-    if (/except\s*:/.test(line)) {
+    if (/except\s*:/.test(scannable)) {
       issues.push({
         id: `py-bare-except-${lineNum}`,
         severity: 'warning',
