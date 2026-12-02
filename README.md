@@ -50,7 +50,7 @@ The app also runs with **no backend at all**. GitHub Pages serves static files o
 
 Static hosting means there is no server to hold credentials. The trade-offs are deliberate:
 
-- **API keys live in the browser** and go straight to the provider. There is no server-side key, and no `process.env` fallback. Use a scoped or disposable key.
+- **API keys live in the browser** and go straight to the provider. No server exists to hold them, so the `process.env` fallback described below simply never runs here. Use a scoped or disposable key.
 - **No shared rate limiting.** `rateGuard` runs per-browser, so it cannot stop abuse across users.
 - **Provider CORS applies.** Your browser calls the provider directly, so the provider must allow browser-origin requests (OpenAI, Anthropic, and Gemini do; some self-hosted endpoints do not).
 - **GitHub import is subject to GitHub's CORS policy** for the raw-content endpoints.
@@ -66,11 +66,15 @@ npm install
 npm run dev
 ```
 
+No environment variables are required: the built-in local engine runs offline, and provider keys can be entered in **Settings**. To keep keys out of the browser instead, copy `.env.example` to `.env` and set them for the server.
+
 Open the live preview (default port `5173`). Use **Chat** for general questions or select a code task to send work through the coding pipeline. Chat requires a configured chat-capable model; the built-in local engine remains available for coding without an API key.
 
 ### Configure a provider
 
 Open **Settings** and select OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible endpoint. Enter an API key when required. Provider settings are stored in the browser; API keys are sent to the server only with the request. For Ollama, configure a server URL reachable from the app server and select a model appropriate to the task.
+
+Alternatively, when running the server, set the key in the environment instead of the browser — copy `.env.example` to `.env` and fill in `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and/or `GEMINI_API_KEY`. A key sent from the browser **wins** over the environment fallback, and the static build has no environment to read.
 
 ### CLI
 

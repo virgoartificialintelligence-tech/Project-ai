@@ -14,6 +14,13 @@ interface SettingsModalProps {
   defaultModels: Record<ProviderType, string>;
   onClose: () => void;
   onSave: (next: ProviderConfig) => void;
+  /**
+   * Forgets everything the agent has learned from past runs. Optional so the
+   * modal still works where there is no learning store.
+   */
+  onResetLearning?: () => void;
+  /** How many runs have been recorded, shown to make the reset understandable. */
+  learnedRuns?: number;
 }
 
 const PROVIDER_INFO: Array<{ id: ProviderType; label: string; desc: string; needsKey: boolean }> = [
@@ -25,7 +32,15 @@ const PROVIDER_INFO: Array<{ id: ProviderType; label: string; desc: string; need
   { id: 'openai-compatible', label: 'OpenAI-Compatible', desc: 'Custom chat endpoint: OpenRouter, vLLM, LM Studio, etc.', needsKey: true },
 ];
 
-export function SettingsModal({ open, config, defaultModels, onClose, onSave }: SettingsModalProps) {
+export function SettingsModal({
+  open,
+  config,
+  defaultModels,
+  onClose,
+  onSave,
+  onResetLearning,
+  learnedRuns = 0,
+}: SettingsModalProps) {
   if (!open) return null;
 
   const selectedMeta = PROVIDER_INFO.find((p) => p.id === config.provider) ?? PROVIDER_INFO[0];
@@ -130,6 +145,29 @@ export function SettingsModal({ open, config, defaultModels, onClose, onSave }: 
               </div>
             )}
           </div>
+
+          {onResetLearning && (
+            <div className="mt-4 pt-4 border-t border-zinc-800/70">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-zinc-200">Learned behaviour</div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                    {learnedRuns > 0
+                      ? `${learnedRuns} run${learnedRuns === 1 ? '' : 's'} recorded. Adaptations are judged on those outcomes and live only in this browser.`
+                      : 'Nothing learned yet — adaptations are derived from your runs, not pre-programmed.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onResetLearning}
+                  disabled={learnedRuns === 0}
+                  className="shrink-0 rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-rose-500/60 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-zinc-700 disabled:hover:text-zinc-300"
+                >
+                  Forget
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between px-5 py-3.5 border-t border-zinc-800 bg-zinc-900/40">
