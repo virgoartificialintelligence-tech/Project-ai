@@ -192,3 +192,94 @@ describe('generation progress wiring', () => {
     expect(seen).toHaveLength(0);
   });
 });
+
+import {
+  describeRules,
+  evolutionHeadline,
+  withdrawalNotice,
+  type EvolutionView,
+} from '../client/src/evolutionView.js';
+
+/**
+ * The badge is the only place the agent's claims reach the user, so the honesty
+ * rule is enforced here: no improvement may be displayed unless it was measured
+ * on both sides.
+ */
+describe('evolution badge', () => {
+  const base: EvolutionView = {
+    rules: [
+      {
+        id: 'minimal-diff-repair',
+        description: 'Instruct the model to make the smallest possible edit when repairing.',
+        evidence: { support: 3, total: 6, detail: '3 of 6 runs had a rejected rewrite.' },
+        active: true,
+        trial: {
+          applied: 4,
+          succeeded: 1,
+          baseline: 5,
+          baselineSucceeded: 2,
+          verdict: 'reverted',
+          delta: -0.2,
+        },
+      },
+    ],
+    applied: [],
+    sampleCount: 9,
+    accuracy: { rate: 0.3, trend: 'stable', adaptedRate: 0.25, baselineRate: 0.4 },
+    reverted: [
+      {
+        id: 'minimal-diff-repair',
+        verdict: 'reverted',
+        delta: -0.2,
+        reason: 'Applied to 4 runs and did worse, so it was reverted.',
+      },
+    ],
+  };
+
+  it('states the measured before/after when both sides exist', () => {
+    expect(evolutionHeadline(base)).toContain('measured 25% vs 40% without (-15 pts)');
+  });
+
+  it('does not invent an improvement when nothing was measured', () => {
+    const unmeasured: EvolutionView = {
+      ...base,
+      accuracy: { rate: 0.3, trend: 'insufficient-data', adaptedRate: null, baselineRate: null },
+    };
+    const headline = evolutionHeadline(unmeasured);
+    expect(headline).not.toMatch(/measured/);
+    expect(headline).toContain('gathering evidence');
+  });
+
+  it('never shows a percentage when only one side was measured', () => {
+    const half: EvolutionView = {
+      ...base,
+      accuracy: { rate: 0.3, trend: 'stable', adaptedRate: 0.5, baselineRate: null },
+    };
+    expect(evolutionHeadline(half)).not.toMatch(/\d+%/);
+  });
+
+  it('includes the empirical verdict in the per-rule tooltip', () => {
+    expect(describeRules(base)).toContain('reverted: 1/4 with it vs 2/5 without');
+  });
+
+  it('reports withdrawals, and stays silent when there are none', () => {
+    expect(withdrawalNotice(base)).toBe('Withdrew 1 adaptation that did not pay off');
+    expect(withdrawalNotice({ ...base, reverted: [] })).toBeNull();
+    expect(withdrawalNotice(base)).toMatch(/^Withdrew 1 adaptation /);
+    const two = {
+      ...base,
+      reverted: [
+        { id: 'a', verdict: 'retired', delta: 0, reason: 'no gain' },
+        { id: 'b', verdict: 'reverted', delta: -0.3, reason: 'worse' },
+      ],
+    };
+    expect(withdrawalNotice(two)).toBe('Withdrew 2 adaptations that did not pay off');
+  });
+
+  it('counts runs and behaviours with correct pluralisation', () => {
+    expect(evolutionHeadline({ ...base, applied: ['a'], sampleCount: 1 })).toContain(
+      'Adapted 1 behaviour from 1 past run'
+    );
+    expect(evolutionHeadline({ ...base, sampleCount: 2 })).toContain('from 2 past runs');
+  });
+});

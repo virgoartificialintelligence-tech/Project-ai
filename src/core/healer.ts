@@ -31,7 +31,9 @@ const HEALABLE_LANGUAGES = new Set([
   'py',
 ]);
 
+/** Default deterministic passes. A learned rule may raise this, never past the ceiling. */
 const MAX_ROUNDS = 3;
+const MAX_ROUNDS_CEILING = 6;
 
 function fixableOf(file: GeneratedFile): DiagnosticIssue[] {
   return analyzeCode(file.content, file.language, { filename: file.filename }).issues.filter(
@@ -139,6 +141,8 @@ export function healGeneratedFiles(
     mode?: string;
     enabled?: boolean;
     originalFiles?: Array<{ filename: string; content: string }>;
+    /** Learned adaptation: more cheap deterministic passes before a model call. */
+    healRounds?: number;
   } = {}
 ): HealResult {
   const files = input.map((file) => ({ ...file }));
@@ -146,6 +150,11 @@ export function healGeneratedFiles(
   const rounds: HealRound[] = [];
   let fixedCount = 0;
   let verified = false;
+  // Clamped: a learned value can raise the budget but never remove the ceiling.
+  const maxRounds = Math.min(
+    MAX_ROUNDS_CEILING,
+    Math.max(1, Math.floor(options.healRounds ?? MAX_ROUNDS))
+  );
 
   if (options.enabled === false) {
     return { files, rounds, fixedCount, remaining: [], verified: false, steps };
@@ -178,7 +187,7 @@ export function healGeneratedFiles(
     const initialCount = before.length;
     let stopped = 0;
 
-    for (let round = 1; round <= MAX_ROUNDS && before.length > 0; round++) {
+    for (let round = 1; round <= maxRounds && before.length > 0; round++) {
       const applied = applyFixes(file.content, language);
       if (applied.changes.length === 0) break;
 
