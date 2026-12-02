@@ -1,5 +1,7 @@
 # Project AI (`Project-ai`)
 
+**Live app:** https://codeonly-ai.vercel.app
+
 A general-purpose AI chat assistant alongside a guarded software-engineering workspace, web IDE, API, and CLI. Chat answers ordinary questions in the conversation; coding tasks continue to use the existing code-generation, analysis, and file-workspace pipeline.
 
 ## Features
