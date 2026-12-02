@@ -36,6 +36,7 @@ import type {
   TaskMode,
 } from '../../src/core/types';
 import {
+  clearLearning,
   hydrateLearning,
   localAnalyze,
   localChat,
@@ -262,6 +263,10 @@ export function App() {
     if (stored) void hydrateLearning(stored);
   }
 
+  // How many runs the agent has learned from, so Settings can show what a reset
+  // would discard instead of offering a blind destructive button.
+  const [learnedRuns, setLearnedRuns] = useState(0);
+
   const savedSession = useRef(loadSavedSession()).current;
   const savedMode = savedSession?.mode ?? 'chat';
   const savedTaskMode: TaskMode = savedMode === 'chat' ? 'generate' : savedMode;
@@ -323,7 +328,10 @@ export function App() {
   useEffect(() => {
     // Persist what the agent has learned alongside the session.
     void snapshotLearning().then((snapshot) => {
-      if (snapshot) safeSetItem('codeonly_learning_v1', JSON.stringify(snapshot));
+      if (!snapshot) return;
+      safeSetItem('codeonly_learning_v1', JSON.stringify(snapshot));
+      const samples = (snapshot as { samples?: unknown[] }).samples;
+      if (Array.isArray(samples)) setLearnedRuns(samples.length);
     });
   }, [stream.length]);
 
@@ -1404,6 +1412,14 @@ export function App() {
         defaultModels={DEFAULT_MODELS}
         onClose={() => setSettingsOpen(false)}
         onSave={setProviderConfig}
+        learnedRuns={learnedRuns}
+        onResetLearning={async () => {
+          // Forget both the in-memory history and the browser copy, so the next
+          // run starts from zero evidence instead of silently re-hydrating it.
+          setLearnedRuns(0);
+          safeSetItem('codeonly_learning_v1', JSON.stringify({ version: 2, samples: [], sequence: 0, parked: [] }));
+          await clearLearning();
+        }}
       />
 
       {githubModalOpen && (

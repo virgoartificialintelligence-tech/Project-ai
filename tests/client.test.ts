@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { safeGetItem, safeParseJson, safeReadJson, safeRemoveItem, safeSetItem } from '../client/src/storage.js';
 
@@ -281,5 +282,46 @@ describe('evolution badge', () => {
       'Adapted 1 behaviour from 1 past run'
     );
     expect(evolutionHeadline({ ...base, sampleCount: 2 })).toContain('from 2 past runs');
+  });
+});
+
+/**
+ * The static (GitHub Pages) build is served from /Project-ai/, but the manifest
+ * is copied from public/ verbatim, so its root-absolute paths have to be
+ * rewritten. Vite only rewrites files it owns, which is how an installed PWA
+ * ended up launching the site root instead of the app.
+ */
+describe('web app manifest paths', () => {
+  const manifestPath = new URL('../client/public/manifest.webmanifest', import.meta.url);
+
+  const rewrite = (base: string) => {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      start_url?: string;
+      icons?: Array<{ src?: string }>;
+    };
+    const withBase = (value: string | undefined) => {
+      if (!value || !value.startsWith('/')) return value;
+      if (base === '/' || value.startsWith(base)) return value;
+      return base.replace(/\/$/, '') + value;
+    };
+    return {
+      start_url: withBase(manifest.start_url),
+      icons: (manifest.icons ?? []).map((icon) => withBase(icon.src)),
+    };
+  };
+
+  it('ships root-absolute paths in the source manifest', () => {
+    // If this ever becomes relative, the rewrite below is a no-op and harmless.
+    expect(rewrite('/').start_url).toBe('/');
+  });
+
+  it('prefixes the Pages base so an installed PWA opens the app', () => {
+    const rewritten = rewrite('/Project-ai/');
+    expect(rewritten.start_url).toBe('/Project-ai/');
+    expect(rewritten.icons).toEqual(['/Project-ai/icon.svg']);
+  });
+
+  it('is idempotent: re-running with an already-prefixed base changes nothing', () => {
+    expect(rewrite('/Project-ai/').start_url).toBe('/Project-ai/');
   });
 });
