@@ -126,6 +126,25 @@ export interface GenerateResponse {
     healRounds?: number;
     /** Fixable issues that healing could not resolve. */
     unhealedIssues?: number;
+    /** Self-repair rounds where the model was asked to fix its own output. */
+    repairRounds?: number;
+    /** True when repair ended with no blocking problems. */
+    converged?: boolean;
+  };
+  /** Workspace context chosen for the model, and why. */
+  context?: {
+    files: Array<{ filename: string; reason: string; score: number; truncated: boolean }>;
+    dropped: string[];
+    estimatedTokens: number;
+    budget: number;
+    strategy: string;
+  };
+  usage?: {
+    /** Model calls made for this request, including repair rounds. */
+    modelCalls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
   };
   communication?: CommunicationPayload;
   metrics: {

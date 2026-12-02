@@ -1,7 +1,8 @@
 import { analyzeCode } from './analyzer.js';
 import { buildCommunicationPayload } from './communication.js';
+import { estimateTokens } from './context.js';
 import { healGeneratedFiles } from './healer.js';
-import { verifyGeneratedOutput } from './verifier.js';
+import { repairGeneratedCode } from './repair.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
@@ -112,7 +113,9 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     enabled: strictness !== 'diff' && !reportMode && mode !== 'explain' && mode !== 'comms',
   });
   enforced.files = heal.files;
-  const healedIssues = heal.fixedCount;
+  // Upstream (local-engine pre-pass) fixes are counted here; the repair loop below
+  // adds its own verified fixes, so the total is not double-counted.
+  let healedIssues = heal.fixedCount;
   steps.push(...heal.steps);
   steps.push(
     `Self-Heal verified: ${healedIssues} fix(es) confirmed by re-analysis` +
@@ -146,12 +149,43 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     steps.push(`AST Verify: Grade ${analysis.maintainabilityGrade} (C=${analysis.totalComplexity}, ${analysis.issues.length} issues)`);
   }
 
-  const verification = verifyGeneratedOutput({
-    files: enforced.files,
+  // Agentic repair: feed real diagnostics back to the model and re-verify, instead
+  // of hoping one shot plus deterministic fixes was enough. Runs after the first
+  // heal so a model call is never spent on something a fixer can handle.
+  const repairEnabled =
+    !reportMode &&
+    mode !== 'explain' &&
+    mode !== 'comms' &&
+    strictness !== 'diff' &&
+    providerResult.rawOutput.trim().length > 0;
+  const repair = await repairGeneratedCode(enforced.files, {
     mode,
+    originalPrompt: request.prompt,
     language: resolvedLanguage,
-    strictness,
+    projectFiles: enforced.files,
+    enabled: repairEnabled,
+    callModel: async (repairPrompt) =>
+      callCodingProvider({
+        provider,
+        model: request.model,
+        apiKey: request.apiKey,
+        baseUrl: request.baseUrl,
+        prompt: repairPrompt,
+        mode,
+        strictness,
+        communicationStyle,
+        language: resolvedLanguage,
+        activeCode: undefined,
+        activeFilename: undefined,
+        projectFiles: undefined,
+        history: undefined,
+      }),
   });
+  enforced.files = repair.files;
+  healedIssues += repair.heal.fixedCount;
+  steps.push(...repair.steps);
+
+  const verification = repair.verification;
   steps.push(
     `Verification: ${verification.status}` +
       (verification.checks.some((check) => check.status === 'failed')
@@ -186,8 +220,33 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
       intent: providerResult.intent ?? `${guardrail.category}_${mode}`,
       steps,
       healedIssues,
-      healRounds: heal.rounds.length,
-      unhealedIssues: heal.remaining.length,
+      healRounds: heal.rounds.length + repair.heal.rounds.length,
+      unhealedIssues: repair.heal.remaining.length,
+      repairRounds: repair.rounds.filter((round) => round.accepted).length,
+      converged: repair.converged,
+    },
+    context: providerResult.context
+      ? {
+          files: providerResult.context.files.map((file) => ({
+            filename: file.filename,
+            reason: file.reason,
+            score: file.score,
+            truncated: file.truncated,
+          })),
+          dropped: providerResult.context.dropped,
+          estimatedTokens: providerResult.context.estimatedTokens,
+          budget: providerResult.context.budget,
+          strategy: providerResult.context.strategy,
+        }
+      : undefined,
+    usage: {
+      modelCalls: 1 + repair.repairCalls,
+      promptTokens: estimateTokens(request.prompt),
+      completionTokens: estimateTokens(rawCode),
+      totalTokens:
+        estimateTokens(request.prompt) +
+        estimateTokens(rawCode) +
+        (providerResult.context?.estimatedTokens ?? 0),
     },
     communication,
     metrics: {

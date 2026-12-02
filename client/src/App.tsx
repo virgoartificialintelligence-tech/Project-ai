@@ -841,6 +841,32 @@ export function App() {
                                         {response.intelligence.unhealedIssues} fixable issue(s) remain — review before use
                                       </span>
                                     )}
+                                  {(response.intelligence?.repairRounds ?? 0) > 0 && (
+                                    <span
+                                      className="mt-1 block text-[10px] text-sky-300/80"
+                                      title={response.intelligence?.steps
+                                        .filter((step) => step.startsWith('Repair loop'))
+                                        .join('\n')}
+                                    >
+                                      Self-repaired in {response.intelligence?.repairRounds} round
+                                      {response.intelligence?.repairRounds === 1 ? '' : 's'}
+                                      {response.intelligence?.converged === false ? ' (issues remain)' : ''}
+                                    </span>
+                                  )}
+                                  {response.context &&
+                                    response.context.files.length > 0 &&
+                                    (response.usage?.modelCalls ?? 0) > 1 && (
+                                      <span
+                                        className="mt-1 block text-[10px] text-zinc-500"
+                                        title={response.context.files
+                                          .map((file) => `${file.filename}: ${file.reason}`)
+                                          .join('\n')}
+                                      >
+                                        Context: {response.context.files.length} file
+                                        {response.context.files.length === 1 ? '' : 's'} ·{' '}
+                                        {response.usage?.modelCalls} model calls
+                                      </span>
+                                    )}
                                 </span>
                                 <span className="shrink-0 text-xs text-emerald-300 group-hover:text-emerald-200">
                                   Open code →
