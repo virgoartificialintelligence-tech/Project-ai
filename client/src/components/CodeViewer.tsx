@@ -106,26 +106,28 @@ export function CodeViewer({ code, language, editable, issues = [], onChange }: 
     return map;
   }, [issues]);
 
+  const normalizedCode = useMemo(() => code.replace(/\r\n/g, '\n'), [code]);
+
   const highlightedLines = useMemo(() => {
     if (isDiff) {
-      return code.split('\n');
+      return normalizedCode.split('\n');
     }
     const lang = language === 'tsx' ? 'typescript' : language === 'jsx' ? 'javascript' : language;
     let html = '';
     try {
       if (lang && hljs.getLanguage(lang)) {
-        html = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+        html = hljs.highlight(normalizedCode, { language: lang, ignoreIllegals: true }).value;
       } else {
-        html = hljs.highlightAuto(code).value;
+        html = hljs.highlightAuto(normalizedCode).value;
       }
     } catch {
-      html = code
+      html = normalizedCode
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
     }
     return splitHighlightedLines(html);
-  }, [code, language, isDiff]);
+  }, [normalizedCode, language, isDiff]);
 
   if (editable) {
     return (

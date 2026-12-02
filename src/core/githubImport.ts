@@ -81,6 +81,19 @@ async function fetchGitHubJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+function decodeBase64Utf8(base64: string): string {
+  const clean = base64.replace(/\s+/g, '');
+  if (typeof atob === 'function' && typeof TextDecoder !== 'undefined') {
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  return Buffer.from(clean, 'base64').toString('utf8');
+}
+
 export async function importFromGitHub(urlOrSlug: string, maxFiles = 8): Promise<{
   repo: string;
   files: GeneratedFile[];
@@ -104,7 +117,7 @@ export async function importFromGitHub(urlOrSlug: string, maxFiles = 8): Promise
     if (!item.content || item.encoding !== 'base64') {
       throw new Error(`Unable to decode file content for ${filePath}`);
     }
-    const decoded = Buffer.from(item.content.replace(/\n/g, ''), 'base64').toString('utf8');
+    const decoded = decodeBase64Utf8(item.content);
     return {
       repo: `${owner}/${repo}`,
       files: [
@@ -154,7 +167,7 @@ export async function importFromGitHub(urlOrSlug: string, maxFiles = 8): Promise
       );
       const content =
         fileData.content && fileData.encoding === 'base64'
-          ? Buffer.from(fileData.content.replace(/\n/g, ''), 'base64').toString('utf8')
+          ? decodeBase64Utf8(fileData.content)
           : '';
       return {
         filename: item.path,

@@ -338,3 +338,75 @@ describe('web app manifest paths', () => {
     expect(rewrite('/Project-ai/').start_url).toBe('/Project-ai/');
   });
 });
+
+describe('browser UI and static bundle resilience', () => {
+  it('runs TypeScript semantic analysis in a browser environment without node:fs or node:path', async () => {
+    const { localAnalyze } = await import('../client/src/api.js');
+    const savedProcess = globalThis.process;
+    try {
+      // @ts-expect-error simulate browser where globalThis.process is undefined
+      globalThis.process = undefined;
+      const res = await localAnalyze({
+        code: 'export function add(a: number, b: number): number { return a + b; }\nconst broken: string = add(1, 2);',
+        language: 'typescript',
+        filename: 'welcome.ts',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.data.symbols.map((s) => s.name)).toContain('add');
+        expect(res.data.issues.some((i) => i.rule === 'ts-2322')).toBe(true);
+      }
+    } finally {
+      globalThis.process = savedProcess;
+    }
+  });
+
+  it('runs architecture review in a browser environment without node:path', async () => {
+    const { localGenerateWithProgress } = await import('../client/src/api.js');
+    const savedProcess = globalThis.process;
+    try {
+      // @ts-expect-error simulate browser where globalThis.process is undefined
+      globalThis.process = undefined;
+      const res = await localGenerateWithProgress({
+        prompt: 'Analyze architecture',
+        mode: 'architecture',
+        language: 'typescript',
+        projectFiles: [
+          { filename: 'src/a.ts', language: 'typescript', content: "import { b } from './b.js';\nexport const a = b + 1;" },
+          { filename: 'src/b.ts', language: 'typescript', content: 'export const b = 41;' },
+        ],
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.data.allowed).toBe(true);
+        expect(res.data.files[0]?.filename).toBe('architecture-report.json');
+        expect(res.data.files[0]?.content).toContain('"relativeDependencyCount": 1');
+      }
+    } finally {
+      globalThis.process = savedProcess;
+    }
+  });
+
+  it('keeps core modules free of static node:fs and node:path imports that Vite externalizes in browsers', () => {
+    const typeCheckerSrc = readFileSync(new URL('../src/core/typeChecker.ts', import.meta.url), 'utf8');
+    const advancedSrc = readFileSync(new URL('../src/core/advancedSkills.ts', import.meta.url), 'utf8');
+    expect(typeCheckerSrc).not.toMatch(/^\s*import\s+.*from\s+['"]node:(?:fs|path)['"]/m);
+    expect(advancedSrc).not.toMatch(/^\s*import\s+.*from\s+['"]node:(?:fs|path)['"]/m);
+  });
+
+  it('constrains main grid and section panes with min-h-0 and overflow-hidden so panels scroll internally', () => {
+    const appSrc = readFileSync(new URL('../client/src/App.tsx', import.meta.url), 'utf8');
+    expect(appSrc).toContain('grid-rows-[minmax(0,1fr)] overflow-hidden');
+    expect(appSrc).toContain('h-full min-h-0 min-w-0 flex-col overflow-hidden');
+    // Must scroll chatScrollRef directly rather than scrollIntoView on the root viewport
+    expect(appSrc).not.toContain('scrollIntoView');
+  });
+
+  it('places :focus-visible inside @layer base and sets color-scheme: dark in index.css', () => {
+    const css = readFileSync(new URL('../client/src/index.css', import.meta.url), 'utf8');
+    expect(css).toContain('color-scheme: dark');
+    // :focus-visible must be inside @layer base so Tailwind utilities like focus:outline-none win
+    const afterBaseLayer = css.split('@layer base')[1] ?? '';
+    expect(afterBaseLayer).toContain('button:focus-visible');
+  });
+});

@@ -222,13 +222,25 @@ function loadSavedSession(): {
         typeof (file as GeneratedFile).content === 'string'
     );
     if (files.length > 0) {
+      const rawIdx = typeof parsed.activeFileIdx === 'number' ? parsed.activeFileIdx : 0;
+      const activeFileIdx = Math.min(Math.max(0, rawIdx), files.length - 1);
+      const rawStream = Array.isArray(parsed.stream) ? (parsed.stream as StreamEntry[]) : [];
+      // Drop any unsettled in-flight turn from an interrupted page reload so it
+      // never stays stuck pulsing "Thinking…" forever.
+      const stream = rawStream.filter(
+        (entry) =>
+          Boolean(entry) &&
+          typeof entry.id === 'string' &&
+          typeof entry.prompt === 'string' &&
+          Boolean(entry.chatResponse || entry.response || entry.error)
+      );
       return {
         files,
-        activeFileIdx: typeof parsed.activeFileIdx === 'number' ? parsed.activeFileIdx : 0,
-        stream: Array.isArray(parsed.stream) ? (parsed.stream as StreamEntry[]) : [],
+        activeFileIdx,
+        stream,
         mode: (parsed.mode as ComposerMode) ?? 'chat',
         strictness: (parsed.strictness as StrictnessMode) ?? 'pure',
-        communicationStyle: (parsed.communicationStyle as CommunicationStyle) ?? 'strict',
+        communicationStyle: (parsed.communicationStyle as CommunicationStyle) ?? 'pair',
       };
     }
   }
@@ -302,12 +314,15 @@ export function App() {
   const [githubImporting, setGithubImporting] = useState(false);
   const [githubError, setGithubError] = useState('');
 
+  const [newFileModalOpen, setNewFileModalOpen] = useState(false);
+  const [newFilename, setNewFilename] = useState('');
+
   const [stream, setStream] = useState<StreamEntry[]>(savedSession?.stream ?? []);
   const [loading, setLoading] = useState(false);
   const [currentStage, setCurrentStage] = useState<string | null>(null);
-  // Cancelling sets this flag; the in-flight request checks it before applying
-  // its result, so a cancelled turn never overwrites the workspace.
-  const cancelRef = useRef(false);
+  // Tracks the active in-flight turn ID so cancelling immediately frees the UI
+  // and prevents late completions from overwriting newer state.
+  const activeRequestIdRef = useRef<string | null>(null);
   const [liveGuardrail, setLiveGuardrail] = useState<GuardrailResult | null>(null);
 
   // Voice Input & Audio Output State
@@ -328,7 +343,32 @@ export function App() {
   const [sandboxRunning, setSandboxRunning] = useState(false);
   const [sandboxResult, setSandboxResult] = useState<SandboxExecutionResult | null>(null);
 
-  const streamEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+
+  // Close open <details> dropdowns when clicking outside or pressing Escape.
+  useEffect(() => {
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      document.querySelectorAll('details[open]').forEach((details) => {
+        if (target && !details.contains(target)) {
+          details.removeAttribute('open');
+        }
+      });
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        document.querySelectorAll('details[open]').forEach((details) => {
+          details.removeAttribute('open');
+        });
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -349,13 +389,17 @@ export function App() {
   }, [stream.length]);
 
   useEffect(() => {
-    // safeSetItem swallows quota errors; a large workspace must not break a turn.
+    // Only persist settled entries so an interrupted reload never leaves a
+    // permanent "Thinking…" placeholder in storage.
+    const settledStream = stream
+      .filter((entry) => Boolean(entry.chatResponse || entry.response || entry.error))
+      .slice(-20);
     safeSetItem(
       'codeonly_session_v1',
       JSON.stringify({
         files,
         activeFileIdx,
-        stream: stream.slice(-20),
+        stream: settledStream,
         mode,
         strictness,
         communicationStyle,
@@ -364,12 +408,32 @@ export function App() {
   }, [files, activeFileIdx, stream, mode, strictness, communicationStyle]);
 
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (stream.length === 0) return;
+    const container = chatScrollRef.current;
+    if (!container) return;
+    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
   }, [stream]);
 
-  const activeFile = files[activeFileIdx] ?? files[0];
+  const safeActiveIdx = Math.min(Math.max(0, activeFileIdx), Math.max(0, files.length - 1));
+  const activeFile = files[safeActiveIdx] ?? files[0];
   const isChatMode = mode === 'chat';
   const isReportMode = mode !== 'chat' && REPORT_TASK_MODES.includes(mode);
+
+  const applyGeneratedFiles = (nextFiles: GeneratedFile[], taskMode: TaskMode) => {
+    if (!Array.isArray(nextFiles) || nextFiles.length === 0) return;
+    if (REPORT_TASK_MODES.includes(taskMode)) {
+      setFiles((prev) => {
+        const outputNames = new Set(nextFiles.map((file) => file.filename));
+        const workspaceFiles = prev.filter((file) => !outputNames.has(file.filename));
+        const updatedFiles = [...workspaceFiles, ...nextFiles];
+        setActiveFileIdx(updatedFiles.length - 1);
+        return updatedFiles;
+      });
+    } else {
+      setFiles(nextFiles);
+      setActiveFileIdx(0);
+    }
+  };
 
   const speakText = (text: string, id: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -398,7 +462,6 @@ export function App() {
     };
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      alert('Voice dictation requires a browser supporting the Web Speech API (Chrome, Edge, or Safari).');
       return;
     }
     const rec = new SpeechRec();
@@ -426,6 +489,7 @@ export function App() {
       setLiveGuardrail(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const result = await localGuardrail({
@@ -434,14 +498,17 @@ export function App() {
           explicitMode: mode,
           explicitLanguage: language,
         });
-        if (result.ok) {
+        if (!cancelled && result.ok) {
           setLiveGuardrail(result.data);
         }
       } catch {
-        // ignore transient network errors
+        // ignore transient errors
       }
     }, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [prompt, mode, language, useActiveContext, activeFile?.content]);
 
   // Live AST inspection on active file
@@ -450,27 +517,31 @@ export function App() {
       setAstAnalysis(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const result = await localAnalyze({
-            code: activeFile.content,
-            language: activeFile.language,
-            filename: activeFile.filename,
-            // Only send neighbouring files needed for import resolution, capped so a
-            // large workspace does not upload megabytes on every keystroke.
-            projectFiles: files
-              .filter((file) => file.filename !== activeFile.filename)
-              .slice(0, 12)
-              .map((file) => ({ ...file, content: file.content.slice(0, 20_000) })),
+          code: activeFile.content,
+          language: activeFile.language,
+          filename: activeFile.filename,
+          // Only send neighbouring files needed for import resolution, capped so a
+          // large workspace does not upload megabytes on every keystroke.
+          projectFiles: files
+            .filter((file) => file.filename !== activeFile.filename)
+            .slice(0, 12)
+            .map((file) => ({ ...file, content: file.content.slice(0, 20_000) })),
         });
-        if (result.ok) {
+        if (!cancelled && result.ok) {
           setAstAnalysis(result.data as CodeAnalysis);
         }
       } catch {
         // ignore
       }
     }, 220);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [activeFile?.content, activeFile?.language, activeFile?.filename, files]);
 
   const handleModeChange = (nextMode: ComposerMode) => {
@@ -487,6 +558,22 @@ export function App() {
     }
   };
 
+  const handleCancelRequest = () => {
+    const cancelledId = activeRequestIdRef.current;
+    activeRequestIdRef.current = null;
+    setLoading(false);
+    setCurrentStage(null);
+    if (cancelledId) {
+      setStream((prev) =>
+        prev.map((item) =>
+          item.id === cancelledId && !item.response && !item.chatResponse
+            ? { ...item, error: 'Request cancelled.' }
+            : item
+        )
+      );
+    }
+  };
+
   const submitPrompt = async (overridePrompt?: string, overrideMode?: ComposerMode) => {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || loading) return;
@@ -496,13 +583,18 @@ export function App() {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     if (!overridePrompt) setPrompt('');
+    activeRequestIdRef.current = entryId;
     setLoading(true);
-    setStream((prev) => [...prev, {
-      id: entryId,
-      prompt: text,
-      kind: effectiveMode === 'chat' ? 'chat' : 'code',
-      timestamp: time,
-    }]);
+    setCurrentStage(null);
+    setStream((prev) => [
+      ...prev,
+      {
+        id: entryId,
+        prompt: text,
+        kind: effectiveMode === 'chat' ? 'chat' : 'code',
+        timestamp: time,
+      },
+    ]);
 
     try {
       if (effectiveMode === 'chat') {
@@ -524,6 +616,8 @@ export function App() {
           apiKey: providerConfig.apiKey || undefined,
           baseUrl: providerConfig.baseUrl || undefined,
         });
+        if (activeRequestIdRef.current !== entryId) return;
+
         let chatResponse: ChatResponse;
         if (result.ok) {
           chatResponse = result.data as ChatResponse;
@@ -533,6 +627,7 @@ export function App() {
           // offline responder answers instead and the reason is shown above it.
           if (providerConfig.provider === 'local') throw new Error(result.error);
           const offline = await localChat({ prompt: text, history, provider: 'local' });
+          if (activeRequestIdRef.current !== entryId) return;
           if (!offline.ok) throw new Error(result.error);
           chatResponse = {
             ...(offline.data as ChatResponse),
@@ -540,9 +635,9 @@ export function App() {
             degradedReason: result.error,
           };
         }
-        setStream((prev) => prev.map((item) =>
-          item.id === entryId ? { ...item, chatResponse } : item
-        ));
+        setStream((prev) =>
+          prev.map((item) => (item.id === entryId ? { ...item, chatResponse } : item))
+        );
         if (autoSpeak) speakText(chatResponse.content, entryId);
         return;
       }
@@ -557,8 +652,6 @@ export function App() {
         ]);
       const shouldIncludeCode = useActiveContext || codeMode !== 'generate';
 
-      cancelRef.current = false;
-      setCurrentStage(null);
       const result = await localGenerateWithProgress(
         {
           prompt: text,
@@ -575,14 +668,15 @@ export function App() {
           apiKey: providerConfig.apiKey || undefined,
           baseUrl: providerConfig.baseUrl || undefined,
         },
-        (stage) => setCurrentStage(stage.message)
+        (stage) => {
+          if (activeRequestIdRef.current === entryId) {
+            setCurrentStage(stage.message);
+          }
+        }
       );
 
       // A cancelled turn must not apply its result over newer edits.
-      if (cancelRef.current) {
-        setCurrentStage(null);
-        return;
-      }
+      if (activeRequestIdRef.current !== entryId) return;
 
       if (!result.ok) throw new Error(result.error);
 
@@ -592,16 +686,7 @@ export function App() {
       );
 
       if (response.allowed && Array.isArray(response.files) && response.files.length > 0) {
-        if (REPORT_TASK_MODES.includes(response.mode)) {
-          const outputNames = new Set(response.files.map((file) => file.filename));
-          const workspaceFiles = files.filter((file) => !outputNames.has(file.filename));
-          const updatedFiles = [...workspaceFiles, ...response.files];
-          setFiles(updatedFiles);
-          setActiveFileIdx(updatedFiles.length - 1);
-        } else {
-          setFiles(response.files);
-          setActiveFileIdx(0);
-        }
+        applyGeneratedFiles(response.files, response.mode);
         setEditable(false);
         setSandboxResult(null);
         if (response.analysis) setAstAnalysis(response.analysis);
@@ -613,12 +698,17 @@ export function App() {
         speakText(`Blocked. ${response.refusal ?? 'Non-coding request rejected.'}`, entryId);
       }
     } catch (err) {
+      if (activeRequestIdRef.current !== entryId) return;
       const message = err instanceof Error ? err.message : 'Request failed';
       setStream((prev) =>
         prev.map((item) => (item.id === entryId ? { ...item, error: message } : item))
       );
     } finally {
-      setLoading(false);
+      if (activeRequestIdRef.current === entryId) {
+        activeRequestIdRef.current = null;
+        setLoading(false);
+        setCurrentStage(null);
+      }
     }
   };
 
@@ -644,6 +734,7 @@ export function App() {
     if (!activeFile) return;
     setSandboxOpen(true);
     setSandboxRunning(true);
+    setSandboxResult(null);
     try {
       // Dynamically imported so the TypeScript compiler is not in the initial bundle.
       const { runInBrowserSandbox } = await import('./sandboxRunner');
@@ -654,14 +745,23 @@ export function App() {
     }
   };
 
-  const handleAddFile = () => {
-    const rawName = window.prompt('New filename (e.g., utils.ts, query.sql, app.py):', `file${files.length + 1}.ts`);
-    if (!rawName || !rawName.trim()) return;
-    const filename = rawName.trim();
+  const openNewFileModal = () => {
+    setNewFilename(`file${files.length + 1}.ts`);
+    setNewFileModalOpen(true);
+  };
+
+  const handleCreateNewFile = () => {
+    const filename = newFilename.trim();
+    if (!filename) return;
     const lang = inferLanguageFromFilename(filename);
-    setFiles((prev) => [...prev, { filename, language: lang, content: '' }]);
-    setActiveFileIdx(files.length);
+    setFiles((prev) => {
+      const next = [...prev, { filename, language: lang, content: '' }];
+      setActiveFileIdx(next.length - 1);
+      return next;
+    });
     setEditable(true);
+    setNewFileModalOpen(false);
+    setNewFilename('');
     setMobileTab('studio');
   };
 
@@ -705,7 +805,7 @@ export function App() {
 
   const updateActiveFileContent = (nextContent: string) => {
     setFiles((prev) =>
-      prev.map((f, idx) => (idx === activeFileIdx ? { ...f, content: nextContent } : f))
+      prev.map((f, idx) => (idx === safeActiveIdx ? { ...f, content: nextContent } : f))
     );
   };
 
@@ -740,7 +840,7 @@ export function App() {
         <button
           type="button"
           onClick={() => setMobileTab('terminal')}
-          className={`border-b-2 py-2.5 text-sm transition ${
+          className={`border-b-2 py-2.5 text-sm font-medium transition ${
             mobileTab === 'terminal'
               ? 'border-emerald-400 text-zinc-100'
               : 'border-transparent text-zinc-500 hover:text-zinc-300'
@@ -751,7 +851,7 @@ export function App() {
         <button
           type="button"
           onClick={() => setMobileTab('studio')}
-          className={`border-b-2 py-2.5 text-sm transition ${
+          className={`border-b-2 py-2.5 text-sm font-medium transition ${
             mobileTab === 'studio'
               ? 'border-emerald-400 text-zinc-100'
               : 'border-transparent text-zinc-500 hover:text-zinc-300'
@@ -761,9 +861,11 @@ export function App() {
         </button>
       </div>
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+      <main className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-12">
         <section
-          className={`${mobileTab === 'terminal' ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col border-zinc-800/80 bg-zinc-950 lg:col-span-5 lg:border-r`}
+          className={`${
+            mobileTab === 'terminal' ? 'flex' : 'hidden lg:flex'
+          } h-full min-h-0 min-w-0 flex-col overflow-hidden border-zinc-800/80 bg-zinc-950 lg:col-span-5 lg:border-r`}
         >
           <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/70 px-4 py-3 sm:px-5">
             <div>
@@ -786,9 +888,12 @@ export function App() {
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5">
+          <div
+            ref={chatScrollRef}
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-5"
+          >
             {stream.length === 0 ? (
-              <div className="mx-auto flex h-full min-h-[300px] max-w-md flex-col justify-center">
+              <div className="mx-auto my-auto flex w-full max-w-md flex-col py-4">
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
                   <Sparkles className="h-5 w-5" />
                 </div>
@@ -834,8 +939,8 @@ export function App() {
                   return (
                     <article key={entry.id} className="space-y-3">
                       <div className="flex justify-end">
-                        <div className="max-w-[90%] rounded-2xl rounded-br-md bg-zinc-800/80 px-3.5 py-3">
-                          <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-100">
+                        <div className="max-w-[90%] overflow-hidden rounded-2xl rounded-br-md bg-zinc-800/80 px-3.5 py-3">
+                          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-100">
                             {entry.prompt}
                           </p>
                           <p className="mt-1.5 text-right text-[10px] text-zinc-500">{entry.timestamp}</p>
@@ -856,7 +961,7 @@ export function App() {
                           {entry.error && (
                             <div className="flex items-start gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 px-3 py-2.5 text-sm text-rose-300">
                               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                              <span>{entry.error}</span>
+                              <span className="break-words">{entry.error}</span>
                             </div>
                           )}
 
@@ -917,13 +1022,12 @@ export function App() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setFiles(response.files);
-                                  setActiveFileIdx(0);
+                                  applyGeneratedFiles(response.files, response.mode);
                                   setMobileTab('studio');
                                 }}
                                 className="group flex w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 text-left transition hover:border-emerald-500/30 hover:bg-zinc-900"
                               >
-                                <span className="min-w-0">
+                                <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-2 text-sm font-medium text-zinc-100">
                                     <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
                                     Code is ready
@@ -1050,7 +1154,6 @@ export function App() {
                     </article>
                   );
                 })}
-                <div ref={streamEndRef} />
               </div>
             )}
           </div>
@@ -1084,7 +1187,9 @@ export function App() {
                     className="h-8 max-w-36 rounded-lg border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-300 outline-none transition focus:border-emerald-500"
                   >
                     {MODE_OPTIONS.map((option) => (
-                      <option key={option.id} value={option.id}>{option.label}</option>
+                      <option key={option.id} value={option.id} className="bg-zinc-900 text-zinc-100">
+                        {option.label}
+                      </option>
                     ))}
                   </select>
 
@@ -1111,7 +1216,7 @@ export function App() {
                       <Settings2 className="h-3.5 w-3.5" />
                       <span className="hidden sm:inline">Options</span>
                     </summary>
-                    <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl">
+                    <div className="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl sm:w-80">
                       <p className="mb-3 text-xs font-medium text-zinc-200">Response options</p>
                       <div className="space-y-3">
                         {!isChatMode && (
@@ -1124,7 +1229,9 @@ export function App() {
                                 className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
                               >
                                 {LANGUAGES.map((item) => (
-                                  <option key={item} value={item}>{item === 'auto' ? 'Auto-detect' : item}</option>
+                                  <option key={item} value={item} className="bg-zinc-900 text-zinc-100">
+                                    {item === 'auto' ? 'Auto-detect' : item}
+                                  </option>
                                 ))}
                               </select>
                             </label>
@@ -1137,7 +1244,9 @@ export function App() {
                                 className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none transition focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 {STRICTNESS_OPTIONS.map((option) => (
-                                  <option key={option.id} value={option.id}>{option.label}</option>
+                                  <option key={option.id} value={option.id} className="bg-zinc-900 text-zinc-100">
+                                    {option.label}
+                                  </option>
                                 ))}
                               </select>
                             </label>
@@ -1148,8 +1257,8 @@ export function App() {
                                 onChange={(event) => setCommunicationStyle(event.target.value as CommunicationStyle)}
                                 className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
                               >
-                                <option value="pair">Pair chat</option>
-                                <option value="strict">Strict code</option>
+                                <option value="pair" className="bg-zinc-900 text-zinc-100">Pair chat</option>
+                                <option value="strict" className="bg-zinc-900 text-zinc-100">Strict code</option>
                               </select>
                             </label>
                           </>
@@ -1187,12 +1296,9 @@ export function App() {
                   {loading ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        cancelRef.current = true;
-                        setCurrentStage(null);
-                      }}
+                      onClick={handleCancelRequest}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
-                      title="Discard this response when it finishes"
+                      title="Cancel this request"
                     >
                       <X className="h-3.5 w-3.5" />
                       <span className="hidden sm:inline">Cancel</span>
@@ -1226,7 +1332,9 @@ export function App() {
         </section>
 
         <section
-          className={`${mobileTab === 'studio' ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col bg-zinc-950 lg:col-span-7`}
+          className={`${
+            mobileTab === 'studio' ? 'flex' : 'hidden lg:flex'
+          } h-full min-h-0 min-w-0 flex-col overflow-hidden bg-zinc-950 lg:col-span-7`}
         >
           <div className="shrink-0 border-b border-zinc-800/80 bg-zinc-950">
             <div className="flex items-center justify-between gap-3 px-3 py-3 sm:px-4">
@@ -1238,17 +1346,23 @@ export function App() {
                   <h2 className="text-sm font-medium text-zinc-100">Workspace</h2>
                   {files.length > 1 ? (
                     <select
-                      value={activeFileIdx}
+                      value={safeActiveIdx}
                       onChange={(event) => setActiveFileIdx(Number(event.target.value))}
                       aria-label="Active file"
-                      className="mt-0.5 max-w-40 truncate bg-transparent text-[11px] text-zinc-500 outline-none hover:text-zinc-300"
+                      className="mt-0.5 max-w-44 truncate rounded bg-transparent text-[11px] text-zinc-400 outline-none hover:text-zinc-200"
                     >
                       {files.map((file, index) => (
-                        <option key={`${file.filename}-${index}`} value={index}>{file.filename}</option>
+                        <option
+                          key={`${file.filename}-${index}`}
+                          value={index}
+                          className="bg-zinc-900 text-zinc-100"
+                        >
+                          {file.filename}
+                        </option>
                       ))}
                     </select>
                   ) : (
-                    <p className="mt-0.5 max-w-40 truncate text-[11px] text-zinc-500">
+                    <p className="mt-0.5 max-w-44 truncate text-[11px] text-zinc-500">
                       {activeFile?.filename ?? 'No file selected'}
                     </p>
                   )}
@@ -1268,15 +1382,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (files.length <= 1) {
-                      window.alert('The workspace needs at least one file. Add a new file before deleting this one.');
-                      return;
-                    }
-                    if (window.confirm(`Delete ${activeFile?.filename ?? 'this file'}?`)) {
-                      handleDeleteFile(activeFileIdx);
-                    }
-                  }}
+                  onClick={() => handleDeleteFile(safeActiveIdx)}
                   disabled={files.length <= 1}
                   aria-label="Delete file"
                   title={files.length <= 1 ? 'Keep at least one file' : 'Delete file'}
@@ -1312,7 +1418,11 @@ export function App() {
                 </button>
 
                 <details className="relative">
-                  <summary aria-label="More workspace actions" title="More actions" className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100">
+                  <summary
+                    aria-label="More workspace actions"
+                    title="More actions"
+                    className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+                  >
                     <span className="text-lg leading-none">···</span>
                   </summary>
                   <div className="absolute right-0 top-full z-30 mt-2 w-52 rounded-xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl">
@@ -1320,7 +1430,7 @@ export function App() {
                       type="button"
                       onClick={(event) => {
                         event.currentTarget.closest('details')?.removeAttribute('open');
-                        handleAddFile();
+                        openNewFileModal();
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
                     >
@@ -1371,6 +1481,53 @@ export function App() {
                 </details>
               </div>
             </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto border-t border-zinc-900 bg-zinc-950/80 px-3 py-1.5 sm:px-4">
+              {files.map((file, index) => {
+                const isActive = index === safeActiveIdx;
+                return (
+                  <div
+                    key={`${file.filename}-${index}`}
+                    className={`group inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                      isActive
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                        : 'border-transparent bg-zinc-900/60 text-zinc-400 hover:border-zinc-800 hover:bg-zinc-900 hover:text-zinc-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveFileIdx(index)}
+                      className="max-w-40 truncate text-left font-mono text-[11px]"
+                    >
+                      {file.filename}
+                    </button>
+                    {files.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleDeleteFile(index);
+                        }}
+                        aria-label={`Close ${file.filename}`}
+                        title={`Close ${file.filename}`}
+                        className="rounded p-0.5 text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-rose-300 group-hover:opacity-100"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={openNewFileModal}
+                aria-label="New file"
+                title="New file"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
@@ -1393,7 +1550,7 @@ export function App() {
 
           {sandboxOpen && (
             <div className="flex h-56 shrink-0 flex-col border-t border-zinc-800 bg-zinc-950">
-              <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-2">
+              <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-4 py-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
                   <Terminal className="h-3.5 w-3.5 text-emerald-400" />
                   Preview & output
@@ -1408,34 +1565,37 @@ export function App() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
-                {sandboxRunning && !sandboxResult && <p className="text-zinc-500">Running…</p>}
-                {sandboxResult?.kind === 'html' && sandboxResult.html && (
+              {sandboxResult?.kind === 'html' && sandboxResult.html ? (
+                <div className="min-h-0 flex-1 overflow-hidden p-2">
                   <iframe
                     title="Live code preview"
                     sandbox="allow-scripts"
                     srcDoc={sandboxResult.html}
                     className="h-full w-full rounded-lg border border-zinc-800 bg-zinc-950"
                   />
-                )}
-                {sandboxResult?.error && (
-                  <div className="whitespace-pre-wrap text-rose-400">{sandboxResult.error}</div>
-                )}
-                {sandboxResult?.logs.map((log, index) => (
-                  <div
-                    key={index}
-                    className={`py-0.5 whitespace-pre-wrap ${
-                      log.level === 'error'
-                        ? 'text-rose-400'
-                        : log.level === 'warn'
-                          ? 'text-amber-300'
-                          : 'text-emerald-300'
-                    }`}
-                  >
-                    {log.text}
-                  </div>
-                ))}
-              </div>
+                </div>
+              ) : (
+                <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
+                  {sandboxRunning && !sandboxResult && <p className="text-zinc-500">Running…</p>}
+                  {sandboxResult?.error && (
+                    <div className="whitespace-pre-wrap text-rose-400">{sandboxResult.error}</div>
+                  )}
+                  {sandboxResult?.logs.map((log, index) => (
+                    <div
+                      key={index}
+                      className={`whitespace-pre-wrap py-0.5 ${
+                        log.level === 'error'
+                          ? 'text-rose-400'
+                          : log.level === 'warn'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }`}
+                    >
+                      {log.text}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1457,11 +1617,87 @@ export function App() {
         }}
       />
 
-      {githubModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
+      {newFileModalOpen && (
+        <div
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setNewFileModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-file-modal-title"
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-zinc-100">Import code from GitHub</h2>
+              <h2 id="new-file-modal-title" className="text-sm font-semibold text-zinc-100">
+                Create new file
+              </h2>
+              <button
+                type="button"
+                onClick={() => setNewFileModalOpen(false)}
+                aria-label="Close new file dialog"
+                className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-sm leading-relaxed text-zinc-400">
+              Enter a filename with extension (for example <code className="text-zinc-200">utils.ts</code>,{' '}
+              <code className="text-zinc-200">app.py</code>, or <code className="text-zinc-200">query.sql</code>).
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={newFilename}
+              onChange={(event) => setNewFilename(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleCreateNewFile();
+                if (event.key === 'Escape') setNewFileModalOpen(false);
+              }}
+              placeholder="utils.ts"
+              aria-label="New filename"
+              className="h-10 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 font-mono text-sm text-zinc-100 outline-none transition placeholder:text-zinc-500 focus:border-emerald-500"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNewFileModalOpen(false)}
+                className="rounded-lg border border-zinc-800 px-3 py-2 text-xs text-zinc-300 transition hover:bg-zinc-900"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateNewFile}
+                disabled={!newFilename.trim()}
+                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Create file
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {githubModalOpen && (
+        <div
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setGithubModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="github-modal-title"
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="github-modal-title" className="text-sm font-semibold text-zinc-100">
+                Import code from GitHub
+              </h2>
               <button
                 type="button"
                 onClick={() => setGithubModalOpen(false)}
@@ -1476,10 +1712,12 @@ export function App() {
             </p>
             <input
               type="text"
+              autoFocus
               value={githubUrl}
               onChange={(event) => setGithubUrl(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') handleImportGitHub();
+                if (event.key === 'Escape') setGithubModalOpen(false);
               }}
               placeholder="https://github.com/owner/repo"
               aria-label="GitHub repository URL"

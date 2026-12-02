@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
 interface MessageBlock {
   type: 'text' | 'code';
@@ -16,7 +17,7 @@ function splitMessage(content: string): MessageBlock[] {
     if (match.index > cursor) {
       blocks.push({ type: 'text', content: content.slice(cursor, match.index) });
     }
-    blocks.push({ type: 'code', language: match[1].trim(), content: match[2].replace(/\n$/, '') });
+    blocks.push({ type: 'code', language: match[1].trim(), content: match[2].replace(/\r?\n$/, '') });
     cursor = fence.lastIndex;
   }
 
@@ -79,6 +80,13 @@ function renderTextBlock(content: string, blockIndex: number): ReactNode[] {
       continue;
     }
 
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      flushList();
+      output.push(<hr key={`${blockIndex}-hr-${output.length}`} className="border-zinc-800/80" />);
+      continue;
+    }
+
     if (heading) {
       flushParagraph();
       flushList();
@@ -110,16 +118,44 @@ function renderTextBlock(content: string, blockIndex: number): ReactNode[] {
   return output;
 }
 
+function CodeBlock({ language, content }: { language?: string; content: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/40 px-3 py-1.5 text-[11px] text-zinc-400">
+        <span className="font-mono">{language || 'code'}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre className="max-h-[420px] overflow-auto p-3 text-xs leading-6 text-zinc-200">
+        <code>{content}</code>
+      </pre>
+    </div>
+  );
+}
+
 export function AssistantMessage({ content }: { content: string }) {
   return (
     <div className="space-y-3 break-words text-sm">
       {splitMessage(content).map((block, index) => block.type === 'code'
-        ? (
-          <div key={`code-${index}`} className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-            {block.language && <div className="border-b border-zinc-800 px-3 py-1.5 text-[10px] text-zinc-500">{block.language}</div>}
-            <pre className="max-h-[420px] overflow-auto p-3 text-xs leading-6 text-zinc-200"><code>{block.content}</code></pre>
-          </div>
-        )
+        ? <CodeBlock key={`code-${index}`} language={block.language} content={block.content} />
         : <div key={`text-${index}`} className="space-y-3">{renderTextBlock(block.content, index)}</div>)}
     </div>
   );

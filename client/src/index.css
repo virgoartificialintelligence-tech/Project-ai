@@ -2,6 +2,10 @@
 @import "highlight.js/styles/github-dark.css";
 
 @layer base {
+  html {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -13,6 +17,14 @@
   pre,
   textarea.code-editor {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid #34d399;
+    outline-offset: 2px;
   }
 }
 
@@ -45,9 +57,4 @@ summary::-webkit-details-marker {
 
 summary::marker {
   content: "";
-}
-
-:focus-visible {
-  outline: 2px solid #34d399;
-  outline-offset: 2px;
 }
