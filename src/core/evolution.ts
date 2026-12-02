@@ -65,7 +65,11 @@ export interface RuleTrial {
   verdict: RuleVerdict;
   /** applied-success-rate minus baseline-success-rate. Null until judgeable. */
   delta: number | null;
-  /** Wall-clock of the last verdict change, for the UI. */
+  /**
+   * Timestamp of the latest outcome that informed the verdict. Derived from
+   * the history itself — never the wall clock — so the same history always
+   * yields the same trial record.
+   */
   judgedAt: number;
 }
 
@@ -261,6 +265,20 @@ function ratio(hit: number, total: number): number {
   return total === 0 ? 0 : hit / total;
 }
 
+/**
+ * Timestamp of the most recent outcome in `list`, or 0 when there is none.
+ * Deriving report timestamps from the history (instead of `Date.now()`) is
+ * what makes `judgeRule`/`deriveRules` pure functions of their input: two
+ * calls over the same history produce byte-identical results.
+ */
+function latestAt(list: readonly OutcomeSample[]): number {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const at = list[i]?.at;
+    if (typeof at === 'number') return at;
+  }
+  return 0;
+}
+
 /** Most frequent value in a list, used to name the weakest provider. */
 function weakestProvider(list: OutcomeSample[]): { provider: string; rate: number; total: number } | null {
   const byProvider = new Map<string, { bad: number; total: number }>();
@@ -335,7 +353,7 @@ export function judgeRule(
     else if (applied >= MIN_TRIAL_RUNS * 2) verdict = 'retired';
   }
 
-  return { applied, succeeded, baseline, baselineSucceeded, verdict, delta, judgedAt: Date.now() };
+  return { applied, succeeded, baseline, baselineSucceeded, verdict, delta, judgedAt: latestAt(list) };
 }
 
 function verdictReason(trial: RuleTrial): string {
@@ -362,8 +380,9 @@ function verdictReason(trial: RuleTrial): string {
  * Derives the currently applicable rules from history, judged against how they
  * actually performed.
  *
- * Pure function of the sample list: no timers, no randomness. `judgedAt` is only
- * a report timestamp and never feeds a decision.
+ * Pure function of the sample list: no timers, no randomness. Report
+ * timestamps (`judgedAt`, parked `at`) are taken from the samples themselves,
+ * so the same history always yields byte-identical rules.
  */
 export function deriveRules(list: readonly OutcomeSample[] = samples): EvolutionRule[] {
   const all = list.filter((sample) => sample.allowed);
@@ -468,7 +487,7 @@ export function deriveRules(list: readonly OutcomeSample[] = samples): Evolution
       stuckCounts.set(rule, (stuckCounts.get(rule) ?? 0) + 1);
     }
   }
-  const worstRule = [...stuckCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const worstRule = [...stuckCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
   if (worstRule && worstRule[1] >= MIN_SAMPLES && ratio(worstRule[1], usable.length) >= 0.3) {
     candidates.push({
       id: `preempt-${worstRule[0]}`,
@@ -509,7 +528,9 @@ export function deriveRules(list: readonly OutcomeSample[] = samples): Evolution
   // Record why a behaviour disappeared, so the report can explain it. Automatic
   // entries are downstream of the verdict and carry no state of their own: delete
   // them the moment the rule is live again, and refresh them otherwise.
-  const now = Date.now();
+  // The timestamp comes from the history, not the wall clock, so repeated
+  // derivations over the same samples leave `parked` untouched.
+  const now = latestAt(all);
   for (const rule of judged) {
     if (!rule.trial) continue;
     const existing = parked.find((entry) => entry.id === rule.id);
@@ -543,7 +564,10 @@ export function deriveRules(list: readonly OutcomeSample[] = samples): Evolution
   return judged
     .sort((a, b) => {
       if (a.active !== b.active) return a.active ? -1 : 1;
-      return ratio(b.evidence.support, b.evidence.total) - ratio(a.evidence.support, a.evidence.total);
+      const byEvidence =
+        ratio(b.evidence.support, b.evidence.total) - ratio(a.evidence.support, a.evidence.total);
+      // Explicit tie-breaker: ordering must not depend on sort stability.
+      return byEvidence || a.id.localeCompare(b.id);
     })
     .slice(0, MAX_ACTIVE_RULES);
 }
