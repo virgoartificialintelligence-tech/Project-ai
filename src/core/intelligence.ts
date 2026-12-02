@@ -1,12 +1,17 @@
 import {
   astAddErrorHandling,
   astAddInputValidation,
+  astAddJSDocComments,
   astAddMemoization,
   astAddRetryWithBackoff,
+  astAddTimeoutGuard,
   astAddTimingInstrumentation,
   astAutoFix,
+  astConvertCallbacksToAsync,
   astConvertJsTsToPython,
   astConvertPythonToTypeScript,
+  astExtractInterface,
+  astFreezeImmutability,
   astMakeAsync,
 } from './astTransformer.js';
 import type { StrictnessMode, TaskMode } from './types.js';
@@ -102,6 +107,61 @@ export function tryFollowUpIntelligence(params: {
         rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
         intent: 'ast_timing_instrumentation',
         steps: ['AST Transform: execution timing profiler', ...res.changes],
+      };
+    }
+  }
+
+  if (isJsTs && /\b(jsdoc|docstrings?|document\s+functions?|add\s+documentation)\b/.test(p)) {
+    const res = astAddJSDocComments(activeCode);
+    if (res.changes.length > 0) {
+      return {
+        rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
+        intent: 'ast_jsdoc_generation',
+        steps: ['AST Transform: structured JSDoc generation', ...res.changes],
+      };
+    }
+  }
+
+  if (isJsTs && /\b(timeout|deadline|with\s*timeout|time\s*limit)\b/.test(p)) {
+    const res = astAddTimeoutGuard(activeCode);
+    if (res.changes.length > 0) {
+      return {
+        rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
+        intent: 'ast_timeout_guard',
+        steps: ['AST Transform: deadline timeout guard', ...res.changes],
+      };
+    }
+  }
+
+  if (isJsTs && /\b(extract\s+interface|generate\s+interface|interface\s+from\s+class)\b/.test(p)) {
+    const res = astExtractInterface(activeCode);
+    if (res.changes.length > 0) {
+      return {
+        rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
+        intent: 'ast_extract_interface',
+        steps: ['AST Transform: interface extraction from class AST', ...res.changes],
+      };
+    }
+  }
+
+  if (isJsTs && /\b(promisify|callback\s+to\s+(?:promise|async)|convert\s+callbacks?)\b/.test(p)) {
+    const res = astConvertCallbacksToAsync(activeCode);
+    if (res.changes.length > 0) {
+      return {
+        rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
+        intent: 'ast_promisify_callbacks',
+        steps: ['AST Transform: callback-to-Promise wrapper', ...res.changes],
+      };
+    }
+  }
+
+  if (isJsTs && /\b(deep\s*freeze|make\s+immutable|enforce\s+immutability|readonly\s+freeze)\b/.test(p)) {
+    const res = astFreezeImmutability(activeCode);
+    if (res.changes.length > 0) {
+      return {
+        rawOutput: `\`\`\`${language}\n${res.code}\n\`\`\``,
+        intent: 'ast_freeze_immutability',
+        steps: ['AST Transform: recursive deepFreeze immutability helper', ...res.changes],
       };
     }
   }
@@ -1029,6 +1089,480 @@ export function synthesizeCompositionalCode(params: {
       '```',
     ].join('\n');
     return { rawOutput: code, intent: 'webhook_signature_synthesis', steps };
+  }
+
+  // 12. A* (A-Star) Grid Pathfinding synthesis
+  if (/(?:\ba\*|\ba[\s-]*star\b|\bastar\b|\bpathfinding\b)/.test(p)) {
+    const steps = ['Detected A* (A-Star) 2D grid pathfinding synthesis with Manhattan heuristic'];
+    if (language === 'python') {
+      const code = [
+        '```python',
+        '# file: astar_pathfinder.py',
+        'import heapq',
+        'from typing import Dict, List, Optional, Tuple',
+        '',
+        'Point = Tuple[int, int]',
+        '',
+        'def find_path_astar(grid: List[List[int]], start: Point, goal: Point) -> Optional[List[Point]]:',
+        '    """Find shortest path on a 2D grid (0 = walkable, 1 = obstacle) using A*."""',
+        '    rows = len(grid)',
+        '    cols = len(grid[0]) if rows > 0 else 0',
+        '    def heuristic(a: Point, b: Point) -> int:',
+        '        return abs(a[0] - b[0]) + abs(a[1] - b[1])',
+        '',
+        '    open_heap: List[Tuple[int, Point]] = [(heuristic(start, goal), start)]',
+        '    came_from: Dict[Point, Point] = {}',
+        '    g_score: Dict[Point, int] = {start: 0}',
+        '',
+        '    while open_heap:',
+        '        _, current = heapq.heappop(open_heap)',
+        '        if current == goal:',
+        '            path = [current]',
+        '            while current in came_from:',
+        '                current = came_from[current]',
+        '                path.append(current)',
+        '            return list(reversed(path))',
+        '',
+        '        r, c = current',
+        '        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):',
+        '            nr, nc = r + dr, c + dc',
+        '            if 0 <= nr < rows and 0 <= nc < cols and grid[nr][nc] == 0:',
+        '                neighbor = (nr, nc)',
+        '                tentative_g = g_score[current] + 1',
+        '                if tentative_g < g_score.get(neighbor, 10**9):',
+        '                    came_from[neighbor] = current',
+        '                    g_score[neighbor] = tentative_g',
+        '                    f_score = tentative_g + heuristic(neighbor, goal)',
+        '                    heapq.heappush(open_heap, (f_score, neighbor))',
+        '    return None',
+        '```',
+      ].join('\n');
+      return { rawOutput: code, intent: 'astar_pathfinding_synthesis', steps };
+    }
+
+    const code = [
+      '```typescript',
+      '// file: aStarPathfinder.ts',
+      'export interface GridPoint {',
+      '  row: number;',
+      '  col: number;',
+      '}',
+      '',
+      'export function findPathAStar(',
+      '  grid: readonly (readonly number[])[],',
+      '  start: GridPoint,',
+      '  goal: GridPoint',
+      '): GridPoint[] | null {',
+      '  const rows = grid.length;',
+      '  const cols = rows > 0 ? grid[0].length : 0;',
+      '  const key = (p: GridPoint) => `${p.row},${p.col}`;',
+      '  const heuristic = (a: GridPoint, b: GridPoint) => Math.abs(a.row - b.row) + Math.abs(a.col - b.col);',
+      '',
+      '  const open: Array<{ point: GridPoint; f: number }> = [{ point: start, f: heuristic(start, goal) }];',
+      '  const cameFrom = new Map<string, GridPoint>();',
+      '  const gScore = new Map<string, number>([[key(start), 0]]);',
+      '  const closed = new Set<string>();',
+      '',
+      '  while (open.length > 0) {',
+      '    open.sort((a, b) => a.f - b.f);',
+      '    const current = open.shift()!.point;',
+      '    const currentKey = key(current);',
+      '    if (current.row === goal.row && current.col === goal.col) {',
+      '      const path: GridPoint[] = [current];',
+      '      let currKey = currentKey;',
+      '      while (cameFrom.has(currKey)) {',
+      '        const prev = cameFrom.get(currKey)!;',
+      '        path.push(prev);',
+      '        currKey = key(prev);',
+      '      }',
+      '      return path.reverse();',
+      '    }',
+      '    if (closed.has(currentKey)) continue;',
+      '    closed.add(currentKey);',
+      '',
+      '    const dirs = [',
+      '      { row: -1, col: 0 },',
+      '      { row: 1, col: 0 },',
+      '      { row: 0, col: -1 },',
+      '      { row: 0, col: 1 },',
+      '    ];',
+      '    for (const d of dirs) {',
+      '      const nr = current.row + d.row;',
+      '      const nc = current.col + d.col;',
+      '      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols || grid[nr][nc] !== 0) continue;',
+      '      const neighbor: GridPoint = { row: nr, col: nc };',
+      '      const nKey = key(neighbor);',
+      '      if (closed.has(nKey)) continue;',
+      '      const tentativeG = (gScore.get(currentKey) ?? Infinity) + 1;',
+      '      if (tentativeG < (gScore.get(nKey) ?? Infinity)) {',
+      '        cameFrom.set(nKey, current);',
+      '        gScore.set(nKey, tentativeG);',
+      '        open.push({ point: neighbor, f: tentativeG + heuristic(neighbor, goal) });',
+      '      }',
+      '    }',
+      '  }',
+      '  return null;',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'astar_pathfinding_synthesis', steps };
+  }
+
+  // 13. Bloom Filter (Probabilistic Set Membership) synthesis
+  if (/\b(bloom\s+filter|probabilistic\s+set)\b/.test(p)) {
+    const steps = ['Detected Bloom Filter probabilistic set membership synthesis with double hashing'];
+    const code = [
+      '```typescript',
+      '// file: bloomFilter.ts',
+      'export class BloomFilter {',
+      '  private readonly bits: Uint32Array;',
+      '  private readonly sizeBits: number;',
+      '  private readonly hashCount: number;',
+      '  private insertedCount = 0;',
+      '',
+      '  constructor(sizeBits = 2048, hashCount = 4) {',
+      '    this.sizeBits = Math.max(64, sizeBits);',
+      '    this.hashCount = Math.max(1, hashCount);',
+      '    this.bits = new Uint32Array(Math.ceil(this.sizeBits / 32));',
+      '  }',
+      '',
+      '  add(value: string): void {',
+      '    for (let i = 0; i < this.hashCount; i++) {',
+      '      const bitIndex = this.nthHash(value, i);',
+      '      this.bits[bitIndex >>> 5] |= 1 << (bitIndex & 31);',
+      '    }',
+      '    this.insertedCount += 1;',
+      '  }',
+      '',
+      '  mightContain(value: string): boolean {',
+      '    for (let i = 0; i < this.hashCount; i++) {',
+      '      const bitIndex = this.nthHash(value, i);',
+      '      if ((this.bits[bitIndex >>> 5] & (1 << (bitIndex & 31))) === 0) {',
+      '        return false;',
+      '      }',
+      '    }',
+      '    return true;',
+      '  }',
+      '',
+      '  estimatedFalsePositiveRate(): number {',
+      '    const exp = Math.exp((-this.hashCount * this.insertedCount) / this.sizeBits);',
+      '    return Number(Math.pow(1 - exp, this.hashCount).toFixed(6));',
+      '  }',
+      '',
+      '  private nthHash(value: string, seed: number): number {',
+      '    let h1 = 2166136261 ^ seed;',
+      '    let h2 = 16777619 ^ (seed * 31);',
+      '    for (let i = 0; i < value.length; i++) {',
+      '      const ch = value.charCodeAt(i);',
+      '      h1 = Math.imul(h1 ^ ch, 16777619);',
+      '      h2 = Math.imul(h2 ^ ch, 1099511627);',
+      '    }',
+      '    const combined = (h1 + Math.imul(seed, h2)) >>> 0;',
+      '    return combined % this.sizeBits;',
+      '  }',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'bloom_filter_synthesis', steps };
+  }
+
+  // 14. Consistent Hashing Ring with Virtual Nodes synthesis
+  if (/\b(consistent\s+hash(?:ing)?|hash\s+ring)\b/.test(p)) {
+    const steps = ['Detected Consistent Hashing Ring synthesis with virtual nodes and binary search lookup'];
+    const code = [
+      '```typescript',
+      '// file: consistentHashRing.ts',
+      'export class ConsistentHashRing {',
+      '  private readonly replicas: number;',
+      '  private readonly ring = new Map<number, string>();',
+      '  private sortedKeys: number[] = [];',
+      '',
+      '  constructor(nodes: readonly string[] = [], replicas = 50) {',
+      '    this.replicas = Math.max(1, replicas);',
+      '    for (const node of nodes) {',
+      '      this.addNode(node);',
+      '    }',
+      '  }',
+      '',
+      '  addNode(node: string): void {',
+      '    for (let i = 0; i < this.replicas; i++) {',
+      '      const hash = this.hash(`${node}#${i}`);',
+      '      this.ring.set(hash, node);',
+      '    }',
+      '    this.sortedKeys = Array.from(this.ring.keys()).sort((a, b) => a - b);',
+      '  }',
+      '',
+      '  removeNode(node: string): void {',
+      '    for (let i = 0; i < this.replicas; i++) {',
+      '      const hash = this.hash(`${node}#${i}`);',
+      '      this.ring.delete(hash);',
+      '    }',
+      '    this.sortedKeys = Array.from(this.ring.keys()).sort((a, b) => a - b);',
+      '  }',
+      '',
+      '  getNode(key: string): string | null {',
+      '    if (this.sortedKeys.length === 0) return null;',
+      '    const hash = this.hash(key);',
+      '    let low = 0;',
+      '    let high = this.sortedKeys.length - 1;',
+      '    while (low <= high) {',
+      '      const mid = (low + high) >>> 1;',
+      '      if (this.sortedKeys[mid] >= hash) {',
+      '        high = mid - 1;',
+      '      } else {',
+      '        low = mid + 1;',
+      '      }',
+      '    }',
+      '    const idx = low < this.sortedKeys.length ? low : 0;',
+      '    return this.ring.get(this.sortedKeys[idx]) ?? null;',
+      '  }',
+      '',
+      '  private hash(input: string): number {',
+      '    let h = 2166136261;',
+      '    for (let i = 0; i < input.length; i++) {',
+      '      h ^= input.charCodeAt(i);',
+      '      h = Math.imul(h, 16777619);',
+      '    }',
+      '    return h >>> 0;',
+      '  }',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'consistent_hash_ring_synthesis', steps };
+  }
+
+  // 15. Async Mutex & Semaphore Concurrency Primitives synthesis
+  if (/\b(async\s*mutex|async\s*semaphore|mutex|semaphore|read[\s-]*write\s+lock|rwlock|async\s+lock)\b/.test(p)) {
+    const steps = ['Detected AsyncSemaphore & AsyncMutex concurrency synchronization primitives synthesis'];
+    const code = [
+      '```typescript',
+      '// file: concurrencyLocks.ts',
+      'export class AsyncSemaphore {',
+      '  private permits: number;',
+      '  private readonly waiters: Array<() => void> = [];',
+      '',
+      '  constructor(permits = 1) {',
+      '    this.permits = Math.max(1, permits);',
+      '  }',
+      '',
+      '  async acquire(): Promise<() => void> {',
+      '    if (this.permits > 0) {',
+      '      this.permits -= 1;',
+      '      return () => this.release();',
+      '    }',
+      '    await new Promise<void>((resolve) => {',
+      '      this.waiters.push(resolve);',
+      '    });',
+      '    return () => this.release();',
+      '  }',
+      '',
+      '  async runExclusive<T>(task: () => Promise<T> | T): Promise<T> {',
+      '    const release = await this.acquire();',
+      '    try {',
+      '      return await task();',
+      '    } finally {',
+      '      release();',
+      '    }',
+      '  }',
+      '',
+      '  private release(): void {',
+      '    const next = this.waiters.shift();',
+      '    if (next) {',
+      '      next();',
+      '    } else {',
+      '      this.permits += 1;',
+      '    }',
+      '  }',
+      '}',
+      '',
+      'export class AsyncMutex extends AsyncSemaphore {',
+      '  constructor() {',
+      '    super(1);',
+      '  }',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'concurrency_locks_synthesis', steps };
+  }
+
+  // 16. Merkle Tree & Cryptographic Proof Verifier synthesis
+  if (/\b(merkle\s+tree|merkle\s+proof|hash\s+tree)\b/.test(p)) {
+    const steps = ['Detected SHA-256 Merkle Tree & proof verification synthesis'];
+    const code = [
+      '```typescript',
+      '// file: merkleTree.ts',
+      "import crypto from 'node:crypto';",
+      '',
+      'export interface MerkleProofStep {',
+      "  position: 'left' | 'right';",
+      '  hash: string;',
+      '}',
+      '',
+      'function sha256(data: string): string {',
+      "  return crypto.createHash('sha256').update(data, 'utf8').digest('hex');",
+      '}',
+      '',
+      'export class MerkleTree {',
+      '  private readonly layers: string[][] = [];',
+      '',
+      '  constructor(leaves: readonly string[]) {',
+      '    const initial = leaves.map((leaf) => sha256(leaf));',
+      '    this.layers.push(initial);',
+      '    let current = initial;',
+      '    while (current.length > 1) {',
+      '      const next: string[] = [];',
+      '      for (let i = 0; i < current.length; i += 2) {',
+      '        const left = current[i];',
+      '        const right = current[i + 1] ?? left;',
+      '        next.push(sha256(left + right));',
+      '      }',
+      '      this.layers.push(next);',
+      '      current = next;',
+      '    }',
+      '  }',
+      '',
+      '  getRoot(): string | null {',
+      '    const top = this.layers[this.layers.length - 1];',
+      '    return top && top.length > 0 ? top[0] : null;',
+      '  }',
+      '',
+      '  getProof(index: number): MerkleProofStep[] {',
+      '    const proof: MerkleProofStep[] = [];',
+      '    let idx = index;',
+      '    for (let level = 0; level < this.layers.length - 1; level++) {',
+      '      const layer = this.layers[level];',
+      '      const isRightNode = idx % 2 === 1;',
+      '      const siblingIdx = isRightNode ? idx - 1 : idx + 1;',
+      '      const siblingHash = layer[siblingIdx] ?? layer[idx];',
+      "      proof.push({ position: isRightNode ? 'left' : 'right', hash: siblingHash });",
+      '      idx = Math.floor(idx / 2);',
+      '    }',
+      '    return proof;',
+      '  }',
+      '',
+      '  static verifyProof(leaf: string, proof: readonly MerkleProofStep[], root: string): boolean {',
+      '    let computed = sha256(leaf);',
+      '    for (const step of proof) {',
+      "      computed = step.position === 'left' ? sha256(step.hash + computed) : sha256(computed + step.hash);",
+      '    }',
+      '    return computed === root;',
+      '  }',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'merkle_tree_synthesis', steps };
+  }
+
+  // 17. Cron Expression Parser & Schedule Matcher synthesis
+  if (/\b(cron\s+(?:expression\s+)?parser|parse\s+cron|cron\s+schedule|cron\s+matcher)\b/.test(p)) {
+    const steps = ['Detected 5-field Cron Expression Parser & Date Matcher synthesis'];
+    const code = [
+      '```typescript',
+      '// file: cronParser.ts',
+      'export interface ParsedCron {',
+      '  minutes: Set<number>;',
+      '  hours: Set<number>;',
+      '  daysOfMonth: Set<number>;',
+      '  months: Set<number>;',
+      '  daysOfWeek: Set<number>;',
+      '}',
+      '',
+      'function parseField(field: string, min: number, max: number): Set<number> {',
+      '  const values = new Set<number>();',
+      "  for (const part of field.split(',')) {",
+      "    const [rangePart, stepStr] = part.trim().split('/');",
+      '    const step = stepStr ? Math.max(1, Number(stepStr)) : 1;',
+      "    if (rangePart === '*') {",
+      '      for (let v = min; v <= max; v += step) values.add(v);',
+      "    } else if (rangePart.includes('-')) {",
+      "      const [startStr, endStr] = rangePart.split('-');",
+      '      const start = Math.max(min, Number(startStr));',
+      '      const end = Math.min(max, Number(endStr));',
+      '      for (let v = start; v <= end; v += step) values.add(v);',
+      '    } else {',
+      '      const num = Number(rangePart);',
+      '      if (Number.isInteger(num) && num >= min && num <= max) values.add(num);',
+      '    }',
+      '  }',
+      '  return values;',
+      '}',
+      '',
+      'export function parseCronExpression(expression: string): ParsedCron {',
+      '  const fields = expression.trim().split(/\\s+/);',
+      '  if (fields.length !== 5) {',
+      "    throw new Error('Expected 5 cron fields: minute hour dayOfMonth month dayOfWeek');",
+      '  }',
+      '  return {',
+      '    minutes: parseField(fields[0], 0, 59),',
+      '    hours: parseField(fields[1], 0, 23),',
+      '    daysOfMonth: parseField(fields[2], 1, 31),',
+      '    months: parseField(fields[3], 1, 12),',
+      '    daysOfWeek: parseField(fields[4], 0, 6),',
+      '  };',
+      '}',
+      '',
+      'export function matchesCron(expression: string, date: Date): boolean {',
+      '  const parsed = parseCronExpression(expression);',
+      '  return (',
+      '    parsed.minutes.has(date.getUTCMinutes()) &&',
+      '    parsed.hours.has(date.getUTCHours()) &&',
+      '    parsed.daysOfMonth.has(date.getUTCDate()) &&',
+      '    parsed.months.has(date.getUTCMonth() + 1) &&',
+      '    parsed.daysOfWeek.has(date.getUTCDay())',
+      '  );',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'cron_parser_synthesis', steps };
+  }
+
+  // 18. Typed React Custom Hooks Suite synthesis
+  if (/\b(usedebounce|uselocalstorage|useasync|custom\s+react\s+hooks?)\b/.test(p)) {
+    const steps = ['Detected typed React custom hooks synthesis (useDebounce, useLocalStorage, useAsync)'];
+    const code = [
+      '```typescript',
+      '// file: useCustomHooks.ts',
+      "import { useCallback, useEffect, useState } from 'react';",
+      '',
+      'export function useDebounce<T>(value: T, delayMs = 300): T {',
+      '  const [debounced, setDebounced] = useState<T>(value);',
+      '  useEffect(() => {',
+      '    const timer = setTimeout(() => setDebounced(value), delayMs);',
+      '    return () => clearTimeout(timer);',
+      '  }, [value, delayMs]);',
+      '  return debounced;',
+      '}',
+      '',
+      'export function useLocalStorage<T>(key: string, initialValue: T): [T, (next: T) => void] {',
+      '  const [stored, setStored] = useState<T>(() => {',
+      "    if (typeof window === 'undefined') return initialValue;",
+      '    try {',
+      '      const raw = window.localStorage.getItem(key);',
+      '      return raw !== null ? (JSON.parse(raw) as T) : initialValue;',
+      '    } catch {',
+      '      return initialValue;',
+      '    }',
+      '  });',
+      '',
+      '  const setValue = useCallback(',
+      '    (next: T) => {',
+      '      setStored(next);',
+      '      try {',
+      "        if (typeof window !== 'undefined') {",
+      '          window.localStorage.setItem(key, JSON.stringify(next));',
+      '        }',
+      '      } catch {',
+      '        // Ignore storage quota errors',
+      '      }',
+      '    },',
+      '    [key]',
+      '  );',
+      '',
+      '  return [stored, setValue];',
+      '}',
+      '```',
+    ].join('\n');
+    return { rawOutput: code, intent: 'react_custom_hooks_synthesis', steps };
   }
 
   return null;

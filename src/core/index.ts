@@ -25,12 +25,17 @@ export { checkTypeScriptSemantics } from './typeChecker.js';
 export {
   astAddErrorHandling,
   astAddInputValidation,
+  astAddJSDocComments,
   astAddMemoization,
   astAddRetryWithBackoff,
+  astAddTimeoutGuard,
   astAddTimingInstrumentation,
   astAutoFix,
+  astConvertCallbacksToAsync,
   astConvertJsTsToPython,
   astConvertPythonToTypeScript,
+  astExtractInterface,
+  astFreezeImmutability,
   astMakeAsync,
 } from './astTransformer.js';
 export {

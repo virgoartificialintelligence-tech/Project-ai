@@ -351,6 +351,69 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           fixable: false,
         });
       }
+      if (exprText === 'Math.random') {
+        let cur: ts.Node | undefined = node.parent;
+        let isSecurityContext = false;
+        while (cur) {
+          if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) {
+            if (/(?:token|secret|password|nonce|salt|apikey|otp|session|csrf)/i.test(cur.name.text)) {
+              isSecurityContext = true;
+              break;
+            }
+          } else if (ts.isFunctionDeclaration(cur) && cur.name) {
+            if (/(?:token|secret|password|nonce|salt|apikey|otp|session|csrf)/i.test(cur.name.text)) {
+              isSecurityContext = true;
+              break;
+            }
+          }
+          cur = cur.parent;
+        }
+        if (isSecurityContext) {
+          issues.push({
+            id: `insecure-random-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'insecure-random',
+            message: '`Math.random()` is not cryptographically secure; use `crypto.randomBytes()` or `crypto.randomUUID()` for tokens and secrets.',
+            fixable: false,
+          });
+        }
+      }
+      if (
+        /(?:^|\.)(?:readFile|readFileSync|writeFile|writeFileSync|unlink|unlinkSync|sendFile)$/.test(exprText) &&
+        node.arguments[0]
+      ) {
+        const argText = node.arguments[0].getText(sourceFile);
+        const isInterpolatedOrConcat =
+          (ts.isTemplateExpression(node.arguments[0]) && node.arguments[0].templateSpans.length > 0) ||
+          (ts.isBinaryExpression(node.arguments[0]) && node.arguments[0].operatorToken.kind === ts.SyntaxKind.PlusToken);
+        if (isInterpolatedOrConcat && /(?:\breq\.|\bparams\.|\bquery\.|\.\.\/)/.test(argText)) {
+          issues.push({
+            id: `path-traversal-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'path-traversal',
+            message: 'Filesystem path is constructed from untrusted request input; normalize with `path.resolve` and verify it stays inside the base directory.',
+            fixable: false,
+          });
+        }
+      }
+      if (
+        exprText === 'JSON.parse' &&
+        node.arguments[0] &&
+        ts.isCallExpression(node.arguments[0]) &&
+        node.arguments[0].expression.getText(sourceFile) === 'JSON.stringify' &&
+        enclosingLoop(node)
+      ) {
+        issues.push({
+          id: `json-clone-in-loop-${getLine(node.getStart(sourceFile))}`,
+          severity: 'warning',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'json-clone-in-loop',
+          message: '`JSON.parse(JSON.stringify(...))` inside a loop performs repeated serialization; hoist or clone only modified fields.',
+          fixable: false,
+        });
+      }
     } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'RegExp' && enclosingLoop(node)) {
       issues.push({
         id: `regex-in-loop-${getLine(node.getStart(sourceFile))}`,

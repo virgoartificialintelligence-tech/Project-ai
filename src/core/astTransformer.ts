@@ -736,3 +736,247 @@ export function astConvertPythonToTypeScript(code: string): AstTransformResult {
     changes: ['Transpiled Python syntax and type hints to TypeScript'],
   };
 }
+
+export function astAddJSDocComments(code: string): AstTransformResult {
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const insertions: Array<{ lineIndex: number; block: string[]; name: string }> = [];
+
+  const getLineIndex = (pos: number): number => sourceFile.getLineAndCharacterOfPosition(pos).line;
+
+  ts.forEachChild(sourceFile, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      const startLine = getLineIndex(node.getStart(sourceFile));
+      const prevLine = startLine > 0 ? lines[startLine - 1]?.trim() ?? '' : '';
+      if (prevLine.endsWith('*/')) return;
+
+      const fnName = node.name.text;
+      const isAsync = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+      const retType = node.type ? node.type.getText(sourceFile) : isAsync ? 'Promise<unknown>' : 'unknown';
+
+      const docLines: string[] = [
+        '/**',
+        ` * Executes \`${fnName}\`${isAsync ? ' asynchronously' : ''}.`,
+      ];
+      for (const param of node.parameters) {
+        const paramName = param.name.getText(sourceFile);
+        const paramType = param.type ? param.type.getText(sourceFile) : 'unknown';
+        docLines.push(` * @param {${paramType}} ${paramName} - Input parameter \`${paramName}\`.`);
+      }
+      docLines.push(` * @returns {${retType}} Computed result.`);
+      docLines.push(' */');
+
+      insertions.push({ lineIndex: startLine, block: docLines, name: fnName });
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      const startLine = getLineIndex(node.getStart(sourceFile));
+      const prevLine = startLine > 0 ? lines[startLine - 1]?.trim() ?? '' : '';
+      if (prevLine.endsWith('*/')) return;
+
+      const className = node.name.text;
+      const docLines = [
+        '/**',
+        ` * \`${className}\` domain class.`,
+        ' */',
+      ];
+      insertions.push({ lineIndex: startLine, block: docLines, name: className });
+    }
+  });
+
+  if (insertions.length === 0) {
+    return { code, changes: [] };
+  }
+
+  const outLines = [...lines];
+  for (let i = insertions.length - 1; i >= 0; i--) {
+    const ins = insertions[i];
+    outLines.splice(ins.lineIndex, 0, ...ins.block);
+  }
+
+  return {
+    code: outLines.join('\n'),
+    changes: insertions.map((ins) => `Generated structured JSDoc annotation for \`${ins.name}\``),
+  };
+}
+
+export function astAddTimeoutGuard(code: string): AstTransformResult {
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const fnNames: string[] = [];
+
+  ts.forEachChild(sourceFile, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      fnNames.push(node.name.text);
+    }
+  });
+
+  const target = fnNames[0];
+  if (!target) {
+    return { code, changes: [] };
+  }
+
+  const timeoutWrapper = [
+    '',
+    'export class TimeoutError extends Error {',
+    '  readonly timeoutMs: number;',
+    '  constructor(operationName: string, timeoutMs: number) {',
+    '    super(`Operation "${operationName}" timed out after ${timeoutMs}ms`);',
+    "    this.name = 'TimeoutError';",
+    '    this.timeoutMs = timeoutMs;',
+    '  }',
+    '}',
+    '',
+    'export async function withTimeout<T>(',
+    '  operation: () => Promise<T> | T,',
+    '  timeoutMs = 5000,',
+    "  operationName = 'operation'",
+    '): Promise<T> {',
+    '  let timer: ReturnType<typeof setTimeout> | undefined;',
+    '  const timeoutPromise = new Promise<never>((_resolve, reject) => {',
+    '    timer = setTimeout(() => reject(new TimeoutError(operationName, timeoutMs)), timeoutMs);',
+    '  });',
+    '  try {',
+    '    return await Promise.race([Promise.resolve(operation()), timeoutPromise]);',
+    '  } finally {',
+    '    if (timer !== undefined) clearTimeout(timer);',
+    '  }',
+    '}',
+    '',
+    `export const withDeadline_${target} = (timeoutMs = 5000, ...args: Parameters<typeof ${target}>) =>`,
+    `  withTimeout(() => ${target}(...args), timeoutMs, ${JSON.stringify(target)});`,
+  ].join('\n');
+
+  return {
+    code: `${code.trimEnd()}\n${timeoutWrapper}`,
+    changes: [`Added deadline timeout wrapper \`withDeadline_${target}\``],
+  };
+}
+
+export function astExtractInterface(code: string): AstTransformResult {
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const interfaces: string[] = [];
+  const changes: string[] = [];
+
+  ts.forEachChild(sourceFile, (node) => {
+    if (ts.isClassDeclaration(node) && node.name) {
+      const className = node.name.text;
+      const interfaceName = `I${className}`;
+      const members: string[] = [];
+
+      for (const member of node.members) {
+        const mods = ts.canHaveModifiers(member) ? ts.getModifiers(member) : undefined;
+        const isPrivateOrProtected = mods?.some(
+          (m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword
+        );
+        const isStatic = mods?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
+        if (isPrivateOrProtected || isStatic) continue;
+
+        if (ts.isPropertyDeclaration(member) && member.name) {
+          const propName = member.name.getText(sourceFile);
+          if (propName.startsWith('#')) continue;
+          const propType = member.type ? member.type.getText(sourceFile) : 'unknown';
+          const readonlyMod = mods?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword)
+            ? 'readonly '
+            : '';
+          const optToken = member.questionToken ? '?' : '';
+          members.push(`  ${readonlyMod}${propName}${optToken}: ${propType};`);
+        } else if (ts.isMethodDeclaration(member) && member.name) {
+          const methodName = member.name.getText(sourceFile);
+          if (methodName.startsWith('#')) continue;
+          const isAsync = mods?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+          const params = member.parameters
+            .map((p) => {
+              const pName = p.name.getText(sourceFile);
+              const pOpt = p.questionToken || p.initializer ? '?' : '';
+              const pType = p.type ? p.type.getText(sourceFile) : 'unknown';
+              return `${pName}${pOpt}: ${pType}`;
+            })
+            .join(', ');
+          const rawRet = member.type ? member.type.getText(sourceFile) : isAsync ? 'Promise<unknown>' : 'unknown';
+          members.push(`  ${methodName}(${params}): ${rawRet};`);
+        }
+      }
+
+      interfaces.push(['export interface ' + interfaceName + ' {', ...members, '}'].join('\n'));
+      changes.push(`Extracted contract \`${interfaceName}\` from class \`${className}\``);
+    }
+  });
+
+  if (interfaces.length === 0) {
+    return { code, changes: [] };
+  }
+
+  return {
+    code: `${interfaces.join('\n\n')}\n\n${code.trimStart()}`,
+    changes,
+  };
+}
+
+export function astConvertCallbacksToAsync(code: string): AstTransformResult {
+  const sourceFile = ts.createSourceFile('input.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const fnNames: string[] = [];
+
+  ts.forEachChild(sourceFile, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      fnNames.push(node.name.text);
+    }
+  });
+
+  const target = fnNames[0];
+  if (!target) {
+    return { code, changes: [] };
+  }
+
+  const promisifiedHelper = [
+    '',
+    'export type NodeCallback<TResult> = (error: Error | null | undefined, result?: TResult) => void;',
+    '',
+    'export function promisifyCallback<TArgs extends unknown[], TResult>(',
+    '  fn: (...args: [...TArgs, NodeCallback<TResult>]) => void',
+    ') {',
+    '  return (...args: TArgs): Promise<TResult> =>',
+    '    new Promise<TResult>((resolve, reject) => {',
+    '      fn(...args, (err, result) => {',
+    '        if (err) reject(err);',
+    '        else resolve(result as TResult);',
+    '      });',
+    '    });',
+    '}',
+    '',
+    `export const promisified_${target} = promisifyCallback(${target} as any);`,
+  ].join('\n');
+
+  return {
+    code: `${code.trimEnd()}\n${promisifiedHelper}`,
+    changes: [`Added Promise-based wrapper \`promisified_${target}\` for callback-style function \`${target}\``],
+  };
+}
+
+export function astFreezeImmutability(code: string): AstTransformResult {
+  const helper = [
+    'export type DeepReadonly<T> = T extends (...args: any[]) => any',
+    '  ? T',
+    '  : T extends ReadonlyArray<infer U>',
+    '    ? ReadonlyArray<DeepReadonly<U>>',
+    '    : T extends object',
+    '      ? { readonly [K in keyof T]: DeepReadonly<T[K]> }',
+    '      : T;',
+    '',
+    'export function deepFreeze<T>(value: T): DeepReadonly<T> {',
+    "  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) {",
+    '    return value as DeepReadonly<T>;',
+    '  }',
+    '  Object.freeze(value);',
+    '  for (const key of Reflect.ownKeys(value)) {',
+    '    const prop = (value as Record<PropertyKey, unknown>)[key];',
+    "    if (prop !== null && (typeof prop === 'object' || typeof prop === 'function') && !Object.isFrozen(prop)) {",
+    '      deepFreeze(prop);',
+    '    }',
+    '  }',
+    '  return value as DeepReadonly<T>;',
+    '}',
+  ].join('\n');
+
+  return {
+    code: `${code.trimEnd()}\n\n${helper}`,
+    changes: ['Added recursive `deepFreeze<T>` and `DeepReadonly<T>` runtime immutability helper'],
+  };
+}
