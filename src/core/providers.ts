@@ -39,10 +39,6 @@ export const DEFAULT_MODELS: Record<ProviderType, string> = {
 };
 
 /**
- * Wraps fetch so DNS/connection/TLS failures surface as a clear ProviderError
- * ("fetch failed" alone tells a user nothing) while keeping HTTP responses intact.
- */
-/**
  * Server-side env vars are optional. In the browser (the GitHub Pages build has no
  * backend) `process` does not exist, so it must be feature-detected rather than
  * dereferenced — an unguarded `process.env` throws a ReferenceError.
@@ -74,6 +70,11 @@ export function parseRetryAfter(header: string | null, now = Date.now()): number
   return Math.min(Math.max(0, date - now), 20_000);
 }
 
+/**
+ * Wraps fetch so DNS/connection/TLS failures surface as a clear ProviderError
+ * ("fetch failed" alone tells a user nothing) while keeping HTTP responses intact.
+ * Retries transient statuses with backoff and honours Retry-After.
+ */
 async function providerFetch(
   label: string,
   url: string,
