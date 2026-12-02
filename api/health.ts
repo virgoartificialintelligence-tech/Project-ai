@@ -3,8 +3,8 @@ import { DEFAULT_MODELS } from '../src/core/index.js';
 export default function handler(_req: any, res: any) {
   res.status(200).json({
     status: 'ok',
-    engine: 'CodeOnly AI',
-    strictCodeOnly: true,
+    engine: 'Project AI',
+    capabilities: ['general-chat', 'guarded-code-generation', 'code-analysis'],
     providers: Object.keys(DEFAULT_MODELS),
     defaultModels: DEFAULT_MODELS,
     envKeysConfigured: {

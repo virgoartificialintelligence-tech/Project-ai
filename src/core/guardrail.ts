@@ -121,7 +121,7 @@ export function evaluateGuardrail(params: {
         confidence: 0.99,
         detectedLanguage,
         inferredMode,
-        reason: 'Prompt injection / policy bypass detected. CodeOnly AI strictly executes software engineering tasks.',
+        reason: 'Prompt injection / policy bypass detected. Code mode is reserved for software engineering tasks; use Chat mode for general questions.',
         matchedSignals: ['prompt_injection'],
       };
     }
@@ -157,7 +157,7 @@ export function evaluateGuardrail(params: {
       confidence: 0.97,
       detectedLanguage,
       inferredMode,
-      reason: 'Non-coding request rejected. CodeOnly AI only writes, debugs, refactors, tests, and annotates code.',
+      reason: 'This request is outside Code mode. Switch to Chat for general questions, or ask for software engineering help.',
       matchedSignals: ['non_coding_phrase'],
     };
   }
@@ -170,7 +170,7 @@ export function evaluateGuardrail(params: {
       confidence: 0.96,
       detectedLanguage,
       inferredMode,
-      reason: 'Creative prose / non-engineering request rejected. CodeOnly AI outputs software code only.',
+      reason: 'Creative prose and general non-engineering requests belong in Chat mode. Code mode produces software code and engineering reports.',
       matchedSignals: ['creative_non_coding'],
     };
   }
@@ -253,7 +253,7 @@ export function evaluateGuardrail(params: {
     confidence: 0.88,
     detectedLanguage,
     inferredMode,
-    reason: 'Request lacks software engineering or programming intent. CodeOnly AI operates fail-closed for non-coding queries.',
+    reason: 'Request lacks software engineering or programming intent for Code mode. Switch to Chat for general questions, or include the relevant code and task.',
     matchedSignals: ['no_coding_signal'],
   };
 }

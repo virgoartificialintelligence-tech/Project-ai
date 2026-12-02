@@ -17,12 +17,12 @@ interface SettingsModalProps {
 }
 
 const PROVIDER_INFO: Array<{ id: ProviderType; label: string; desc: string; needsKey: boolean }> = [
-  { id: 'local', label: 'Built-in Local Engine', desc: 'Zero-setup offline coding synthesizer & static fixer', needsKey: false },
-  { id: 'openai', label: 'OpenAI', desc: 'GPT-4o / o3-mini via OpenAI API', needsKey: true },
-  { id: 'anthropic', label: 'Anthropic', desc: 'Claude 3.5 / 3.7 Sonnet via Anthropic API', needsKey: true },
-  { id: 'gemini', label: 'Google Gemini', desc: 'Gemini 2.0 Flash / Pro via Google AI API', needsKey: true },
-  { id: 'ollama', label: 'Ollama (Local LLM)', desc: 'Local models like qwen2.5-coder or codellama', needsKey: false },
-  { id: 'openai-compatible', label: 'OpenAI-Compatible', desc: 'Custom OpenRouter / vLLM / LM Studio endpoint', needsKey: true },
+  { id: 'local', label: 'Built-in Local Engine', desc: 'Offline code generation and static analysis; no general chat', needsKey: false },
+  { id: 'openai', label: 'OpenAI', desc: 'General chat and coding via the OpenAI API', needsKey: true },
+  { id: 'anthropic', label: 'Anthropic', desc: 'General chat and coding via the Anthropic API', needsKey: true },
+  { id: 'gemini', label: 'Google Gemini', desc: 'General chat and coding via Google AI', needsKey: true },
+  { id: 'ollama', label: 'Ollama (Local LLM)', desc: 'Use a general-purpose or coding model running locally', needsKey: false },
+  { id: 'openai-compatible', label: 'OpenAI-Compatible', desc: 'Custom chat endpoint: OpenRouter, vLLM, LM Studio, etc.', needsKey: true },
 ];
 
 export function SettingsModal({ open, config, defaultModels, onClose, onSave }: SettingsModalProps) {
@@ -128,8 +128,8 @@ export function SettingsModal({ open, config, defaultModels, onClose, onSave }: 
         </div>
 
         <div className="flex items-center justify-between px-5 py-3.5 border-t border-zinc-800 bg-zinc-900/40">
-          <span className="text-[11px] text-zinc-500">
-            All providers enforce CodeOnly Guardrail & zero-prose post-processing.
+          <span className="max-w-xs text-[11px] leading-relaxed text-zinc-500">
+            General chat needs a chat-capable model. The built-in engine is code-only; for Ollama, choose a general-purpose model.
           </span>
           <button
             type="button"
