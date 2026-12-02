@@ -61,9 +61,10 @@ async function bundleWithWorkspace(
   entryCode: string,
   entryLang: string,
   allFiles: GeneratedFile[]
-): Promise<{ js?: string; error?: string }> {
+): Promise<{ js?: string; error?: string; warnings?: string[] }> {
   const visited = new Set<string>();
   const orderedModules: string[] = [];
+  const missingModules = new Set<string>();
 
   async function collect(code: string, lang: string) {
     const importRegex = /^\s*import\s+(?:type\s+)?[\s\S]*?from\s+['"](\.[^'"]+)['"];?\s*$/gm;
@@ -71,7 +72,11 @@ async function bundleWithWorkspace(
     while ((match = importRegex.exec(code)) !== null) {
       const spec = match[1];
       const dep = resolveRelativeFile(spec, allFiles);
-      if (dep && !visited.has(dep.filename)) {
+      if (!dep) {
+        // Inlined bundles cannot resolve a missing module; dropping the import
+        // silently would surface later as a bare "x is not defined" error.
+        missingModules.add(spec);
+      } else if (!visited.has(dep.filename)) {
         visited.add(dep.filename);
         await collect(dep.content, dep.language);
       }
@@ -88,7 +93,10 @@ async function bundleWithWorkspace(
 
   try {
     await collect(entryCode, entryLang);
-    return { js: orderedModules.join('\n\n') };
+    const warnings = [...missingModules].map(
+      (spec) => `Could not resolve relative import "${spec}" in the workspace; it was skipped.`
+    );
+    return { js: orderedModules.join('\n\n'), warnings };
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Workspace bundling failed' };
   }
@@ -309,9 +317,17 @@ export async function runInBrowserSandbox(
 <body class="bg-zinc-950 text-zinc-100 p-4 min-h-screen">
   <div id="root"></div>
   <script type="module">
-    import React, { useState, useEffect, useMemo, useRef, useCallback } from 'https://esm.sh/react@19';
+    import React, { useState, useEffect, useMemo, useRef, useCallback, useReducer, useContext, useId } from 'https://esm.sh/react@19';
     import { createRoot } from 'https://esm.sh/react-dom/client@19';
     window.React = React;
+    window.useState = useState;
+    window.useEffect = useEffect;
+    window.useMemo = useMemo;
+    window.useRef = useRef;
+    window.useCallback = useCallback;
+    window.useReducer = useReducer;
+    window.useContext = useContext;
+    window.useId = useId;
     try {
       ${cleanedJs}
       const Target = typeof ${compName} !== 'undefined' ? ${compName} : null;
@@ -359,6 +375,7 @@ export async function runInBrowserSandbox(
   }
 
   const isTestSuite = /\b(describe|it|test)\s*\(/.test(code) && /\bexpect\s*\(/.test(code);
+  const bundleWarnings = bundled.warnings ?? [];
   const runnableJs = isTestSuite
     ? `${TEST_HARNESS_PRELUDE}\n${bundled.js ?? ''}\nconst __passed = __testResults.filter(t => t.pass).length;\nconsole.log('---\\nTest Summary: ' + __passed + '/' + __testResults.length + ' passed');`
     : (bundled.js ?? '');
@@ -414,12 +431,14 @@ export async function runInBrowserSandbox(
       };
       resolve({
         kind: 'console',
-        logs:
-          payload.logs.length > 0
+        logs: [
+          ...bundleWarnings.map((text) => ({ level: 'warn' as const, text })),
+          ...(payload.logs.length > 0
             ? payload.logs
             : payload.ok
-              ? [{ level: 'log', text: formatArg('(executed with no console output)') }]
-              : [],
+              ? [{ level: 'log' as const, text: formatArg('(executed with no console output)') }]
+              : []),
+        ],
         error: payload.error,
         durationMs: Math.round(performance.now() - started),
       });

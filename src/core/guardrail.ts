@@ -95,6 +95,11 @@ export function evaluateGuardrail(params: {
   history?: ConversationTurn[];
   explicitMode?: TaskMode;
   explicitLanguage?: string;
+  /**
+   * Set by server-rendered requests after the server itself observed a successful
+   * code turn. Arbitrary client history is untrusted and does not unlock follow-ups.
+   */
+  hasCodingContext?: boolean;
 }): GuardrailResult {
   const prompt = params.prompt.trim();
   const detectedLanguage = detectLanguage(prompt, params.activeCode, params.explicitLanguage);
@@ -162,8 +167,31 @@ export function evaluateGuardrail(params: {
     };
   }
 
-  // Check if non-coding topic disguised with "write" (e.g. "write a poem about python" vs "write python code")
-  if (/\b(poem|story|essay|song|lyrics|haiku|joke|recipe|horoscope)\b/i.test(prompt) && !CODE_SYNTAX_MARKERS.test(prompt)) {
+  // Follow-up refinement on real code context is coding intent even when it mentions
+  // an ordinary noun ("make the story editor autosave"), so evaluate it before the
+  // creative-topic heuristic below.
+  const hasCodeContext = Boolean(params.activeCode?.trim()) || params.hasCodingContext === true;
+  const followUpRefinement = /\b(make\s+it|add\s+|remove\s+|change\s+|update\s+|improve|faster|cleaner|shorter|strict|async|sync|handle\s+errors|edge\s+cases|pagination|validation|typing)\b/i.test(prompt);
+
+  if (hasCodeContext && followUpRefinement && !isExplicitNonCoding) {
+    return {
+      allowed: true,
+      category: 'follow_up_coding',
+      confidence: 0.82,
+      detectedLanguage,
+      inferredMode,
+      reason: 'Follow-up code modification on active code context.',
+      matchedSignals: ['active_code_followup'],
+    };
+  }
+
+  // Check if non-coding topic disguised with "write" (e.g. "write a poem about python" vs "write python code").
+  // Only creative-only requests are rejected; "build a song player component" is still software.
+  const isCreativeRequest = /\b(poem|story|essay|song|lyrics|haiku|joke|recipe|horoscope)\b/i.test(prompt);
+  const hasBuildableSoftwareNoun = /\b(app|application|api|component|page|website|web\s?site|server|script|function|class|module|service|cli|dashboard|widget|editor|game|tool|library|plugin|extension|bot|schema|query|database|table|interface|form|button|layout|navbar|modal|hook|endpoint|middleware|validator|parser|generator|engine|pipeline|worker|queue|cache|router|store|model|view|controller)\b/i.test(
+    prompt
+  );
+  if (isCreativeRequest && !hasBuildableSoftwareNoun && !CODE_SYNTAX_MARKERS.test(prompt)) {
     return {
       allowed: false,
       category: 'non_coding',
@@ -230,19 +258,19 @@ export function evaluateGuardrail(params: {
     };
   }
 
-  // 5. Follow-up coding refinement when active code or coding history exists
-  const hasCodeContext = Boolean(params.activeCode?.trim()) || (params.history?.length ?? 0) > 0;
-  const followUpRefinement = /\b(make\s+it|add\s+|remove\s+|change\s+|update\s+|improve|faster|cleaner|shorter|strict|async|sync|handle\s+errors|edge\s+cases|pagination|validation|typing)\b/i.test(prompt);
-
-  if (hasCodeContext && followUpRefinement && !isExplicitNonCoding) {
+  // 5. Report-style audits ("audit this code", "static analysis") are valid even
+  // without a source buffer: the report engine explains what context is missing.
+  if (inferredMode === 'audit') {
     return {
       allowed: true,
-      category: 'follow_up_coding',
-      confidence: 0.82,
+      category: 'algorithm',
+      confidence: 0.8,
       detectedLanguage,
       inferredMode,
-      reason: 'Follow-up code modification on active code context.',
-      matchedSignals: ['active_code_followup'],
+      reason: params.activeCode?.trim()
+        ? 'Audit request with source context available.'
+        : 'Audit request without source context; the report will state that no file was supplied.',
+      matchedSignals: [params.activeCode?.trim() ? 'audit_with_source' : 'audit_without_source'],
     };
   }
 

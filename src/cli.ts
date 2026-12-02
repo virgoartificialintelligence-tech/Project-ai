@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { runCodeOnlyAI } from './core/index.js';
+import { runChatAssistant, runCodeOnlyAI } from './core/index.js';
 import type { CommunicationStyle, ProviderType, StrictnessMode, TaskMode } from './core/types.js';
+import {
+  COMMUNICATION_STYLES,
+  PROVIDER_TYPES,
+  STRICTNESS_MODES,
+  TASK_MODES,
+} from './core/validation.js';
 
 interface CliOptions {
   mode?: TaskMode;
@@ -26,15 +32,34 @@ function parseArgs(argv: string[]): CliOptions {
   let write = false;
   const promptParts: string[] = [];
 
+  const invalid = (flag: string, value: string, allowed: readonly string[]): never => {
+    throw new Error(`${flag} must be one of: ${allowed.join(', ')} (received "${value}").`);
+  };
+
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--mode' && args[i + 1]) mode = args[++i] as TaskMode;
-    else if (a === '--strictness' && args[i + 1]) strictness = args[++i] as StrictnessMode;
-    else if (a === '--style' && args[i + 1]) communicationStyle = args[++i] as CommunicationStyle;
-    else if (a === '--lang' && args[i + 1]) language = args[++i];
-    else if (a === '--provider' && args[i + 1]) provider = args[++i] as ProviderType;
-    else if (a === '--file' && args[i + 1]) filePath = args[++i];
+    if (a === '--mode' && args[i + 1]) {
+      const value = args[++i];
+      if (!TASK_MODES.includes(value as TaskMode)) invalid('--mode', value, TASK_MODES);
+      mode = value as TaskMode;
+    } else if (a === '--strictness' && args[i + 1]) {
+      const value = args[++i];
+      if (!STRICTNESS_MODES.includes(value as StrictnessMode)) invalid('--strictness', value, STRICTNESS_MODES);
+      strictness = value as StrictnessMode;
+    } else if (a === '--style' && args[i + 1]) {
+      const value = args[++i];
+      if (!COMMUNICATION_STYLES.includes(value as CommunicationStyle)) {
+        invalid('--style', value, COMMUNICATION_STYLES);
+      }
+      communicationStyle = value as CommunicationStyle;
+    } else if (a === '--lang' && args[i + 1]) language = args[++i];
+    else if (a === '--provider' && args[i + 1]) {
+      const value = args[++i];
+      if (!PROVIDER_TYPES.includes(value as ProviderType)) invalid('--provider', value, PROVIDER_TYPES);
+      provider = value as ProviderType;
+    } else if (a === '--file' && args[i + 1]) filePath = args[++i];
     else if (a === '--write') write = true;
+    else if (a === '--chat' || a === '--assistant') mode = 'chat' as TaskMode;
     else promptParts.push(a);
   }
 
@@ -56,8 +81,29 @@ async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>): 
 
   if (opts.filePath) {
     const resolved = path.resolve(opts.filePath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`File not found: ${opts.filePath}`);
+    }
     activeCode = fs.readFileSync(resolved, 'utf8');
     activeFilename = path.basename(resolved);
+  }
+
+  if ((opts.mode as string) === 'chat') {
+    const chat = await runChatAssistant({
+      prompt,
+      provider: opts.provider,
+      history: activeCode
+        ? [
+            { role: 'user', content: `Attached file ${activeFilename ?? 'file'}:\n\`\`\`\n${activeCode}\n\`\`\`` },
+            { role: 'assistant', content: 'I have the file contents and will use them as context.' },
+          ]
+        : undefined,
+    });
+    if (opts.communicationStyle === 'pair') {
+      console.error('[Assistant]');
+    }
+    console.log(chat.content);
+    return true;
   }
 
   const res = await runCodeOnlyAI({
@@ -97,7 +143,9 @@ async function main() {
     process.exit(ok ? 0 : 2);
   }
 
-  console.error('CodeOnly AI CLI — Strict Coding-Only REPL (type "exit" to quit)');
+  console.error(
+    'Project AI CLI — coding REPL (type "exit" to quit). Use `npm run cli -- --chat "question"` for general chat.'
+  );
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stderr,

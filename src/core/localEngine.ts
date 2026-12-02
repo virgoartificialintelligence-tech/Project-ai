@@ -1,6 +1,7 @@
 import { analyzeCode } from './analyzer.js';
 import { synthesizeAdvancedSkill, type AdvancedAnalysisMode } from './advancedSkills.js';
 import { synthesizeDevComms, synthesizeRealtimeCommsCode } from './communication.js';
+import { getCommentPrefix } from './prompts.js';
 import { synthesizeCompositionalCode, tryFollowUpIntelligence } from './intelligence.js';
 import type { StrictnessMode, TaskMode } from './types.js';
 
@@ -20,6 +21,64 @@ interface LocalGenerateParams {
   projectFiles?: Array<{ filename: string; language: string; content: string }>;
 }
 
+/**
+ * Applies a regex rewrite only to code spans, leaving string literals and
+ * comments untouched so `"a == b"` and `// keep != here` are never rewritten.
+ */
+function rewriteCodeSpans(
+  line: string,
+  replace: (span: string) => { text: string; changed: boolean },
+  isPython: boolean
+): { text: string; changed: boolean } {
+  let out = '';
+  let code = '';
+  let changed = false;
+
+  const flushCode = () => {
+    const result = replace(code);
+    out += result.text;
+    changed = changed || result.changed;
+    code = '';
+  };
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    const next = line[i + 1];
+
+    // Line comment: everything after is untouched.
+    if (ch === '/' && next === '/') {
+      flushCode();
+      out += line.slice(i);
+      return { text: out, changed };
+    }
+    // Python comment.
+    if (isPython && ch === '#') {
+      flushCode();
+      out += line.slice(i);
+      return { text: out, changed };
+    }
+    // String literals (single, double, backtick) are copied verbatim.
+    if (ch === '"' || ch === "'" || (!isPython && ch === '`')) {
+      flushCode();
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) break;
+        j++;
+      }
+      out += line.slice(i, Math.min(j + 1, line.length));
+      i = j;
+      continue;
+    }
+    code += ch;
+  }
+  flushCode();
+  return { text: out, changed };
+}
+
 function fixActiveCode(code: string, language: string, strictness: StrictnessMode): string {
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   const isPy = language === 'python';
@@ -27,9 +86,8 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
   const fixesApplied: string[] = [];
 
   const updated = lines.map((line) => {
-    let next = line;
-
     if (isPy) {
+      let next = line;
       const mutableDefault = next.match(/^(\s*def\s+\w+\([^)]*?)(\w+)\s*=\s*(\[\]|\{\})([^)]*\):)/);
       if (mutableDefault) {
         const [, pre, argName, emptyVal, post] = mutableDefault;
@@ -37,53 +95,79 @@ function fixActiveCode(code: string, language: string, strictness: StrictnessMod
         const indent = (next.match(/^(\s*)/)?.[1] ?? '') + '    ';
         return `${pre}${argName}=None${post}\n${indent}if ${argName} is None:\n${indent}    ${argName} = ${emptyVal}`;
       }
-      if (/==\s*None\b/.test(next)) {
-        next = next.replace(/==\s*None\b/g, 'is None');
-        fixesApplied.push('Used identity check `is None` instead of `== None`');
-      }
-      if (/!=\s*None\b/.test(next)) {
-        next = next.replace(/!=\s*None\b/g, 'is not None');
-        fixesApplied.push('Used identity check `is not None` instead of `!= None`');
-      }
-      if (/range\s*\(\s*len\s*\([^)]+\)\s*\+\s*1\s*\)/.test(next)) {
-        next = next.replace(/range\s*\(\s*len\s*\(([^)]+)\)\s*\+\s*1\s*\)/g, 'range(len($1))');
-        fixesApplied.push('Fixed off-by-one upper bound in range(len(...))');
-      }
-    } else {
-      if (/^\s*var\s+/.test(next)) {
-        next = next.replace(/^(\s*)var\s+/, '$1let ');
-        fixesApplied.push('Replaced function-scoped `var` with block-scoped `let`');
-      }
-      if (/[^=!]==[^=]/.test(next)) {
-        next = next.replace(/([^=!])==([^=])/g, '$1===$2');
-        fixesApplied.push('Replaced loose equality `==` with strict equality `===`');
-      }
-      if (/[^!]!=[^=]/.test(next)) {
-        next = next.replace(/([^!])!=([^=])/g, '$1!==$2');
-        fixesApplied.push('Replaced loose inequality `!=` with strict inequality `!==`');
-      }
-      if (/<=\s*([a-zA-Z_$][\w$.]*)\.length\b/.test(next)) {
-        next = next.replace(/<=\s*([a-zA-Z_$][\w$.]*)\.length\b/g, '< $1.length');
-        fixesApplied.push('Fixed off-by-one loop condition `<= .length` to `< .length`');
-      }
-      if (/=\s*fetch\s*\(/.test(next) && !/await\s+fetch\s*\(/.test(next)) {
-        next = next.replace(/=\s*fetch\s*\(/, '= await fetch(');
-        fixesApplied.push('Added missing `await` on asynchronous `fetch()` call');
-      }
-      if (/\.innerHTML\s*=/.test(next)) {
-        next = next.replace(/\.innerHTML\s*=/, '.textContent =');
-        fixesApplied.push('Replaced unsafe `.innerHTML` assignment with `.textContent`');
-      }
+      const pyResult = rewriteCodeSpans(
+        next,
+        (span) => {
+          let text = span;
+          if (/==\s*None\b/.test(text)) {
+            text = text.replace(/==\s*None\b/g, 'is None');
+            fixesApplied.push('Used identity check `is None` instead of `== None`');
+          }
+          if (/!=\s*None\b/.test(text)) {
+            text = text.replace(/!=\s*None\b/g, 'is not None');
+            fixesApplied.push('Used identity check `is not None` instead of `!= None`');
+          }
+          if (/range\s*\(\s*len\s*\([^)]+\)\s*\+\s*1\s*\)/.test(text)) {
+            text = text.replace(/range\s*\(\s*len\s*\(([^)]+)\)\s*\+\s*1\s*\)/g, 'range(len($1))');
+            fixesApplied.push('Fixed off-by-one upper bound in range(len(...))');
+          }
+          return { text, changed: text !== span };
+        },
+        true
+      );
+      return pyResult.text;
     }
 
-    return next;
+    return rewriteCodeSpans(
+      line,
+      (span) => {
+        let text = span;
+        if (/^\s*var\s+/.test(text)) {
+          text = text.replace(/^(\s*)var\s+/, '$1let ');
+          fixesApplied.push('Replaced function-scoped `var` with block-scoped `let`');
+        }
+        if (/[^=!<>]==[^=]/.test(text)) {
+          text = text.replace(/([^=!<>])==([^=])/g, '$1===$2');
+          fixesApplied.push('Replaced loose equality `==` with strict equality `===`');
+        }
+        if (/[^!]!=[^=]/.test(text)) {
+          text = text.replace(/([^!])!=([^=])/g, '$1!==$2');
+          fixesApplied.push('Replaced loose inequality `!=` with strict inequality `!==`');
+        }
+        // Only `.length` used directly as the bound is off by one; `<= arr.length - 1`
+        // is a valid last-index bound and must be preserved.
+        if (/<=\s*[a-zA-Z_$][\w$.]*\.length(?!\s*[-+])/.test(text)) {
+          text = text.replace(/<=\s*([a-zA-Z_$][\w$.]*)\.length(?!\s*[-+])/g, '< $1.length');
+          fixesApplied.push('Fixed off-by-one loop condition `<= .length` to `< .length`');
+        }
+        if (/=\s*fetch\s*\(/.test(text) && !/await\s+fetch\s*\(/.test(text)) {
+          text = text.replace(/(=\s*)fetch\s*\(/, '$1await fetch(');
+          fixesApplied.push('Added missing `await` on asynchronous `fetch()` call');
+        }
+        if (/\.innerHTML\s*=/.test(text)) {
+          text = text.replace(/\.innerHTML\s*=/, '.textContent =');
+          fixesApplied.push('Replaced unsafe `.innerHTML` assignment with `.textContent`');
+        }
+        return { text, changed: text !== span };
+      },
+      false
+    ).text;
   });
 
   let result = updated.join('\n');
 
   if (!isPy) {
-    const openBraces = (result.match(/\{/g) || []).length;
-    const closeBraces = (result.match(/\}/g) || []).length;
+    // Balance braces using a scanner that ignores braces inside strings/comments.
+    const stripped = result
+      .split('\n')
+      .map((line) => rewriteCodeSpans(line, (span) => ({ text: span, changed: false }), false).text)
+      .join('\n');
+    let openBraces = 0;
+    let closeBraces = 0;
+    for (const ch of stripped.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '')) {
+      if (ch === '{') openBraces++;
+      if (ch === '}') closeBraces++;
+    }
     if (openBraces > closeBraces) {
       result += '\n' + '}'.repeat(openBraces - closeBraces);
       fixesApplied.push(`Added ${openBraces - closeBraces} missing closing brace(s)`);
@@ -226,8 +310,9 @@ function auditActiveCode(code: string, language: string): string {
 }
 
 function annotateCodeWithComments(code: string, language: string): string {
-  const isPy = language === 'python';
-  const cmt = isPy ? '#' : '//';
+  // Use the language's real comment token; `//` is invalid inside SQL and HTML.
+  const cmt = getCommentPrefix(language);
+  const suffix = cmt === '<!--' ? ' -->' : '';
   const analysis = analyzeCode(code, language);
   const symbolByLine = new Map(analysis.symbols.map((s) => [s.line, s]));
   const lines = code.replace(/\r\n/g, '\n').split('\n');
@@ -239,16 +324,18 @@ function annotateCodeWithComments(code: string, language: string): string {
     const indent = line.match(/^(\s*)/)?.[1] ?? '';
     const sym = symbolByLine.get(lineNum);
 
+    const note = (text: string) => out.push(`${indent}${cmt} ${text}${suffix}`);
+
     if (sym) {
-      out.push(`${indent}${cmt} [${sym.kind}] ${sym.name} (complexity: ${sym.complexity})`);
-    } else if (/^(for|while)\b/.test(trimmed)) {
-      out.push(`${indent}${cmt} Iterative loop block`);
-    } else if (/^if\b/.test(trimmed)) {
-      out.push(`${indent}${cmt} Conditional branch`);
-    } else if (/^try\b/.test(trimmed)) {
-      out.push(`${indent}${cmt} Error-handling boundary`);
-    } else if (/^return\b/.test(trimmed)) {
-      out.push(`${indent}${cmt} Return computed value`);
+      note(`[${sym.kind}] ${sym.name} (complexity: ${sym.complexity})`);
+    } else if (/^(for|while|select|with\b|insert\b|update\b|delete\b|create\s+table)\b/i.test(trimmed)) {
+      note('Iterative / data block');
+    } else if (/^(if|else|elif|case\b|when\b|join\b|where\b|group\s+by|order\s+by)\b/i.test(trimmed)) {
+      note('Conditional or aggregation branch');
+    } else if (/^(try|except|catch)\b/i.test(trimmed)) {
+      note('Error-handling boundary');
+    } else if (/^return\b/i.test(trimmed)) {
+      note('Return computed value');
     }
     out.push(line);
   });
@@ -268,6 +355,42 @@ function slugIdentifier(prompt: string): string {
     .join('');
 }
 
+/** Modes that operate on an existing source buffer rather than generating new code. */
+const SOURCE_DEPENDENT_MODES: ReadonlySet<TaskMode> = new Set<TaskMode>([
+  'fix',
+  'refactor',
+  'tests',
+  'explain',
+]);
+
+/**
+ * An honest answer when a source-editing task arrives without source: the built-in
+ * engine cannot operate on code it never received, and fabricating a template
+ * would silently replace the user's file.
+ */
+function sourceRequiredNotice(mode: TaskMode, language: string): LocalEngineResult {
+  const cmt = getCommentPrefix(language);
+  const suffix = cmt === '<!--' ? ' -->' : '';
+  const articles: Partial<Record<TaskMode, string>> = { audit: 'an', explain: 'an' };
+  const article = articles[mode] ?? 'a';
+  const nextStep =
+    mode === 'audit'
+      ? 'paste a file or import a project to include it in the audit'
+      : 'enable "Use file" for this request, or switch to Generate mode to create new code';
+  const notice = [
+    `${cmt} No source code was supplied for ${article} ${mode} task.${suffix}`,
+    `${cmt} Open or paste a file in the workspace, then ${nextStep}.${suffix}`,
+  ].join('\n');
+  return {
+    rawOutput: [`\`\`\`text`, `# file: NO_SOURCE.txt`, notice, '```'].join('\n'),
+    intent: `missing_source:${mode}`,
+    steps: [
+      `No active code supplied for ${mode} mode`,
+      'Attach the file (Use file) or switch to Generate',
+    ],
+  };
+}
+
 export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngineResult {
   const { prompt, mode, strictness, language, activeCode, activeFilename, projectFiles } = params;
 
@@ -282,10 +405,15 @@ export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngin
   }
 
   if (mode === 'comms') {
+    // Fall back to the first imported project file when the composer has no
+    // active buffer, so PR/commit text is still grounded in real code.
+    const projectFallback = !activeCode?.trim()
+      ? projectFiles?.find((file) => file.content.trim())
+      : undefined;
     return synthesizeDevComms({
       prompt,
-      activeCode,
-      activeFilename,
+      activeCode: activeCode?.trim() ? activeCode : projectFallback?.content,
+      activeFilename: activeFilename ?? projectFallback?.filename,
       language,
     });
   }
@@ -299,17 +427,24 @@ export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngin
       activeCode,
     });
     if (followUp) return followUp;
+  } else if (SOURCE_DEPENDENT_MODES.has(mode)) {
+    // Never fabricate a replacement file when the task requires the user's code.
+    return sourceRequiredNotice(mode, language);
+  }
+
+  // A source-dependent task that reached this point either has source attached
+  // (handled by runLocalEngine below) or needs it before any template applies.
+  if (mode !== 'generate' && !(activeCode && activeCode.trim())) {
+    return sourceRequiredNotice(mode, language);
   }
 
   // Real-time communication architectures (WebSocket, WebRTC, Webhook Notifier)
-  if (mode === 'generate') {
-    const realtime = synthesizeRealtimeCommsCode(prompt, language);
-    if (realtime) return realtime;
+  const realtime = synthesizeRealtimeCommsCode(prompt, language);
+  if (realtime) return realtime;
 
-    // Compositional synthesis before static blueprints
-    const composed = synthesizeCompositionalCode({ prompt, language });
-    if (composed) return composed;
-  }
+  // Compositional synthesis before static blueprints
+  const composed = synthesizeCompositionalCode({ prompt, language });
+  if (composed) return composed;
 
   const rawOutput = runLocalEngine(params);
   return {

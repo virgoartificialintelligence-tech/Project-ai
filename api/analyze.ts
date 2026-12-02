@@ -22,10 +22,14 @@ export default function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  const body = parseBody(req);
-  const analysis = analyzeCode(String(body.code ?? ''), String(body.language ?? 'typescript'), {
-    filename: body.filename,
-    projectFiles: body.projectFiles,
-  });
-  return res.status(200).json(analysis);
+  try {
+    const body = parseBody(req);
+    const analysis = analyzeCode(String(body.code ?? ''), String(body.language ?? 'typescript'), {
+      filename: typeof body.filename === 'string' ? body.filename : undefined,
+      projectFiles: Array.isArray(body.projectFiles) ? body.projectFiles : undefined,
+    });
+    return res.status(200).json(analysis);
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Analysis failed' });
+  }
 }

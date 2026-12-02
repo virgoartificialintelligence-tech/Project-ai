@@ -1,3 +1,4 @@
+import { ProviderError, RequestError } from './errors.js';
 import { callChatProvider } from './providers.js';
 import type { ChatRequest, ChatResponse, ConversationTurn } from './types.js';
 
@@ -33,9 +34,9 @@ function normalizeHistory(history: ChatRequest['history']): ConversationTurn[] {
 export async function runChatAssistant(request: ChatRequest): Promise<ChatResponse> {
   const startedAt = Date.now();
   const prompt = typeof request.prompt === 'string' ? request.prompt.trim() : '';
-  if (!prompt) throw new Error('Message cannot be empty.');
+  if (!prompt) throw new RequestError('Message cannot be empty.', 400);
   if (prompt.length > MAX_PROMPT_LENGTH) {
-    throw new Error('Message exceeds the 24KB limit.');
+    throw new RequestError('Message exceeds the 24KB limit.', 413);
   }
 
   const provider = request.provider ?? 'local';
@@ -46,7 +47,9 @@ export async function runChatAssistant(request: ChatRequest): Promise<ChatRespon
     history: normalizeHistory(request.history),
   });
   const content = result.rawOutput.trim();
-  if (!content) throw new Error('The selected model returned an empty response. Try again or choose another model.');
+  if (!content) {
+    throw new ProviderError('The selected model returned an empty response. Try again or choose another model.');
+  }
 
   return {
     content,

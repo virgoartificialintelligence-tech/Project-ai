@@ -1,29 +1,34 @@
+import { messageForError, statusForError } from '../src/core/errors.js';
 import { evaluateGuardrail } from '../src/core/index.js';
-import type { GenerateRequest } from '../src/core/types.js';
+import { parseGenerateRequest } from '../src/core/validation.js';
 
-function parseBody(req: any): Partial<GenerateRequest> {
+function parseBody(req: any): unknown {
   if (!req.body) return {};
   if (typeof req.body === 'string') {
     try {
-      return JSON.parse(req.body) as Partial<GenerateRequest>;
+      return JSON.parse(req.body);
     } catch {
       return {};
     }
   }
-  return req.body as Partial<GenerateRequest>;
+  return req.body;
 }
 
 export default function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  const body = parseBody(req);
-  const result = evaluateGuardrail({
-    prompt: String(body.prompt ?? ''),
-    activeCode: body.activeCode,
-    history: body.history,
-    explicitMode: body.mode,
-    explicitLanguage: body.language,
-  });
-  return res.status(200).json(result);
+  try {
+    const body = parseGenerateRequest(parseBody(req));
+    const result = evaluateGuardrail({
+      prompt: body.prompt,
+      activeCode: body.activeCode,
+      history: body.history,
+      explicitMode: body.mode,
+      explicitLanguage: body.language,
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(statusForError(error, 400)).json({ error: messageForError(error) });
+  }
 }

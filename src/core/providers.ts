@@ -1,3 +1,4 @@
+import { ProviderError, RequestError } from './errors.js';
 import { runLocalEngineWithTrace } from './localEngine.js';
 import { buildSystemPrompt } from './prompts.js';
 import type { ChatRequest, CommunicationStyle, ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './types.js';
@@ -33,6 +34,33 @@ export const DEFAULT_MODELS: Record<ProviderType, string> = {
   ollama: 'qwen2.5-coder:7b',
   'openai-compatible': 'gpt-4o-mini',
 };
+
+/**
+ * Wraps fetch so DNS/connection/TLS failures surface as a clear ProviderError
+ * ("fetch failed" alone tells a user nothing) while keeping HTTP responses intact.
+ */
+async function providerFetch(
+  label: string,
+  url: string,
+  init: RequestInit,
+  timeoutMs = 120_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new ProviderError(`${label} request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new ProviderError(
+      `Could not reach ${label} (${detail}). Check the base URL, network access, and that the provider is running.`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function buildUserMessage(
   prompt: string,
@@ -99,7 +127,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || process.env.OPENAI_API_KEY;
     if (!apiKey) {
-      throw new Error(`Missing API key for ${provider}. Provide an API key in Settings or switch to Built-in Local Engine.`);
+      throw new RequestError(`Missing API key for ${provider}. Provide an API key in Settings or switch to Built-in Local Engine.`);
     }
     const base = (params.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
     const messages = [
@@ -108,7 +136,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       { role: 'user', content: userMessage },
     ];
 
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await providerFetch(provider, `${base}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -135,7 +163,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'anthropic') {
     const apiKey = params.apiKey?.trim() || process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      throw new Error('Missing Anthropic API key. Provide one in Settings or switch to Built-in Local Engine.');
+      throw new RequestError('Missing Anthropic API key. Provide one in Settings or switch to Built-in Local Engine.');
     }
     const base = (params.baseUrl?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
     const messages = [
@@ -143,7 +171,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       { role: 'user', content: userMessage },
     ];
 
-    const res = await fetch(`${base}/messages`, {
+    const res = await providerFetch('Anthropic', `${base}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -173,10 +201,10 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'gemini') {
     const apiKey = params.apiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      throw new Error('Missing Gemini API key. Provide one in Settings or switch to Built-in Local Engine.');
+      throw new RequestError('Missing Gemini API key. Provide one in Settings or switch to Built-in Local Engine.');
     }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
+    const res = await providerFetch('Gemini', url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -199,7 +227,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
 
   if (provider === 'ollama') {
     const base = (params.baseUrl?.trim() || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    const res = await fetch(`${base}/api/chat`, {
+    const res = await providerFetch('Ollama', `${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -237,7 +265,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   const provider = params.provider ?? 'local';
   const modelUsed = params.model?.trim() || DEFAULT_MODELS[provider];
   if (provider === 'local') {
-    throw new Error(
+    throw new ProviderError(
       'General chat is not supported by the Built-in Local Engine, which is a code-only synthesizer. Choose OpenAI, Anthropic, Gemini, a general-purpose Ollama model, or an OpenAI-compatible provider in Settings.'
     );
   }
@@ -252,10 +280,10 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || process.env.OPENAI_API_KEY;
     if (!apiKey) {
-      throw new Error(`Missing API key for ${provider}. Add one in Settings or select a configured local model.`);
+      throw new RequestError(`Missing API key for ${provider}. Add one in Settings or select a configured local model.`);
     }
     const base = (params.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await providerFetch(provider, `${base}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -276,10 +304,10 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   if (provider === 'anthropic') {
     const apiKey = params.apiKey?.trim() || process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      throw new Error('Missing Anthropic API key. Add one in Settings or select a configured local model.');
+      throw new RequestError('Missing Anthropic API key. Add one in Settings or select a configured local model.');
     }
     const base = (params.baseUrl?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
-    const res = await fetch(`${base}/messages`, {
+    const res = await providerFetch('Anthropic', `${base}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -307,7 +335,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   if (provider === 'gemini') {
     const apiKey = params.apiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      throw new Error('Missing Gemini API key. Add one in Settings or select a configured local model.');
+      throw new RequestError('Missing Gemini API key. Add one in Settings or select a configured local model.');
     }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const contents = [
@@ -317,7 +345,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
       })),
       { role: 'user', parts: [{ text: params.prompt }] },
     ];
-    const res = await fetch(url, {
+    const res = await providerFetch('Gemini', url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -339,7 +367,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
 
   if (provider === 'ollama') {
     const base = (params.baseUrl?.trim() || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    const res = await fetch(`${base}/api/chat`, {
+    const res = await providerFetch('Ollama', `${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

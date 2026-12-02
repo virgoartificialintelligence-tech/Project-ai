@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { importFromGitHub } from '../src/core/githubImport.js';
+import { messageForError, statusForError } from '../src/core/errors.js';
 import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runChatAssistant, runCodeOnlyAI } from '../src/core/index.js';
 import { checkRateLimit, getClientIp } from '../src/core/rateGuard.js';
-import type { ChatRequest, GenerateRequest } from '../src/core/types.js';
+import { parseChatRequest, parseGenerateRequest } from '../src/core/validation.js';
 
 const PORT = Number(process.env.PORT || 5173);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -32,23 +33,39 @@ async function createApp() {
   });
 
   app.post('/api/guardrail', (req, res) => {
-    const body = req.body as Partial<GenerateRequest>;
-    const result = evaluateGuardrail({
-      prompt: String(body.prompt ?? ''),
-      activeCode: body.activeCode,
-      history: body.history,
-      explicitMode: body.mode,
-      explicitLanguage: body.language,
-    });
-    res.json(result);
+    try {
+      const body = parseGenerateRequest({ ...req.body, prompt: String(req.body?.prompt ?? '') });
+      const result = evaluateGuardrail({
+        prompt: body.prompt,
+        activeCode: body.activeCode,
+        history: body.history,
+        explicitMode: body.mode,
+        explicitLanguage: body.language,
+      });
+      return res.json(result);
+    } catch (error) {
+      return res.status(statusForError(error, 400)).json({ error: messageForError(error) });
+    }
   });
 
   app.post('/api/analyze', (req, res) => {
-    const code = String(req.body?.code ?? '');
-    const language = String(req.body?.language ?? 'typescript');
-    const filename = typeof req.body?.filename === 'string' ? req.body.filename : undefined;
-    const projectFiles = Array.isArray(req.body?.projectFiles) ? req.body.projectFiles : undefined;
-    res.json(analyzeCode(code, language, { filename, projectFiles }));
+    try {
+      const raw = req.body ?? {};
+      const code = typeof raw.code === 'string' ? raw.code : '';
+      const language = typeof raw.language === 'string' && raw.language ? raw.language : 'typescript';
+      const filename = typeof raw.filename === 'string' ? raw.filename : undefined;
+      const projectFiles = Array.isArray(raw.projectFiles)
+        ? raw.projectFiles.filter(
+            (file: unknown): file is { filename: string; language: string; content: string } =>
+              Boolean(file) &&
+              typeof (file as { filename?: unknown }).filename === 'string' &&
+              typeof (file as { content?: unknown }).content === 'string'
+          )
+        : undefined;
+      return res.json(analyzeCode(code, language, { filename, projectFiles }));
+    } catch (error) {
+      return res.status(400).json({ error: messageForError(error, 'Analysis failed') });
+    }
   });
 
   app.post('/api/import-github', async (req, res) => {
@@ -74,18 +91,13 @@ async function createApp() {
       return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
     }
     try {
-      const body = req.body as GenerateRequest;
-      if (!body || typeof body.prompt !== 'string') {
-        return res.status(400).json({ error: 'Invalid payload: prompt string is required.' });
-      }
-      if (body.prompt.length > 24_000) {
-        return res.status(413).json({ error: 'Prompt exceeds 24KB limit.' });
-      }
+      const body = parseGenerateRequest(req.body);
       const result = await runCodeOnlyAI(body);
       return res.json(result);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected server error';
-      return res.status(502).json({ error: message });
+      return res
+        .status(statusForError(error, error instanceof SyntaxError ? 400 : 502))
+        .json({ error: messageForError(error) });
     }
   });
 
@@ -95,18 +107,13 @@ async function createApp() {
       return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
     }
     try {
-      const body = req.body as ChatRequest;
-      if (!body || typeof body.prompt !== 'string') {
-        return res.status(400).json({ error: 'Invalid payload: prompt string is required.' });
-      }
-      if (body.prompt.length > 24_000) {
-        return res.status(413).json({ error: 'Message exceeds 24KB limit.' });
-      }
+      const body = parseChatRequest(req.body);
       const result = await runChatAssistant(body);
       return res.json(result);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected server error';
-      return res.status(502).json({ error: message });
+      return res
+        .status(statusForError(error, error instanceof SyntaxError ? 400 : 502))
+        .json({ error: messageForError(error) });
     }
   });
 
@@ -125,6 +132,10 @@ async function createApp() {
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Transpile failed' });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Unknown API route.' });
   });
 
   if (IS_PROD) {
