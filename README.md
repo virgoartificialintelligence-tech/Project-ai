@@ -1,6 +1,8 @@
 # Project AI (`Project-ai`)
 
-**Live app:** https://codeonly-ai.vercel.app
+**Live app (GitHub Pages):** https://virgoartificialintelligence-tech.github.io/Project-ai/
+
+Also deployed on Vercel: https://codeonly-ai.vercel.app
 
 A general-purpose AI chat assistant alongside a guarded software-engineering workspace, web IDE, API, and CLI. Chat answers ordinary questions in the conversation; coding tasks continue to use the existing code-generation, analysis, and file-workspace pipeline.
 
@@ -21,6 +23,23 @@ A general-purpose AI chat assistant alongside a guarded software-engineering wor
 - **Input validation**: Every API request is validated before it reaches a provider. Malformed fields, bad history turns, and oversized prompts receive `400`/`413` responses; upstream provider failures receive `502` with a readable reason. `language` is checked against a supported allow-list (case-insensitive); other enums stay exact.
 - **Malware refusal**: Requests to build malware, ransomware, keyloggers, stealers, botnets, rootkits, or reverse shells are refused with an explanation. Defensive work — detection, mitigation, analysis, incident response — remains fully available.
 - **Bounded rate limiting**: The in-memory IP bucket map sweeps expired entries and caps at 10,000 keys, so it cannot grow without bound.
+
+## Static (GitHub Pages) build
+
+The app also runs with **no backend at all**. GitHub Pages serves static files only, so the `/api/*` routes cannot run there; instead `client/src/api.ts` calls the same core functions directly in the page. Every route the UI uses is pure TypeScript, and `typescript` is already bundled for the analyzers, so the whole pipeline — guardrail, generation, verified self-heal, analysis, GitHub import, and sandbox transpilation — works client-side.
+
+`.github/workflows/deploy-pages.yml` builds with `VITE_BASE_PATH=/Project-ai/` and publishes `dist/client`. Vercel and `npm run dev` keep the default root base, so both targets build from the same source.
+
+### What changes in the static build
+
+Static hosting means there is no server to hold credentials. The trade-offs are deliberate:
+
+- **API keys live in the browser** and go straight to the provider. There is no server-side key, and no `process.env` fallback. Use a scoped or disposable key.
+- **No shared rate limiting.** `rateGuard` runs per-browser, so it cannot stop abuse across users.
+- **Provider CORS applies.** Your browser calls the provider directly, so the provider must allow browser-origin requests (OpenAI, Anthropic, and Gemini do; some self-hosted endpoints do not).
+- **GitHub import is subject to GitHub's CORS policy** for the raw-content endpoints.
+
+The Vercel deployment keeps the server-side model (keys on the server, real rate limiting) and is unaffected by these limits.
 
 ## Usage
 

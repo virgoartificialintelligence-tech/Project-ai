@@ -103,6 +103,11 @@ export function SettingsModal({ open, config, defaultModels, onClose, onSave }: 
                   placeholder="sk-..."
                   className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
                 />
+                <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
+                  This build runs entirely in your browser, so the key is sent straight from here to
+                  the provider and never passes through a server we control. Use a scoped or
+                  disposable key — do not paste a key with billing access you would not share.
+                </p>
               </div>
             )}
 
