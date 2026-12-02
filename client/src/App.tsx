@@ -8,9 +8,7 @@ import {
   Edit3,
   Eye,
   FileCode2,
-  FlaskConical,
   FolderGit2,
-  MessageSquare,
   Mic,
   MicOff,
   Play,
@@ -23,8 +21,6 @@ import {
   Terminal,
   Trash2,
   Volume2,
-  VolumeX,
-  Wrench,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -86,14 +82,10 @@ function findValue(list, target) {
 
 console.log(findValue(items, 20));`;
 
-const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: TaskMode; isGuardrailTest?: boolean }> = [
-  { label: 'BankAccount Class (TS)', prompt: 'Create a BankAccount class in TypeScript with deposit, withdraw, and getBalance' },
-  { label: 'WebSocket Chat (TS)', prompt: 'Build a WebSocket chat server and client in TypeScript' },
-  { label: 'SQL Schema (E-Commerce)', prompt: 'Create a SQL schema for users, orders, and products' },
-  { label: 'REST API for Books', prompt: 'Build an Express REST API for books' },
-  { label: 'PR Description', prompt: 'Write a PR description for this code', mode: 'comms' },
-  { label: 'React Component (TSX)', prompt: 'Create an interactive React task checklist component' },
-  { label: 'Test Guardrail: Joke', prompt: 'Tell me a funny joke about cats', isGuardrailTest: true },
+const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: TaskMode }> = [
+  { label: 'Build an API', prompt: 'Create an Express REST API for books', mode: 'generate' },
+  { label: 'Fix a bug', prompt: 'Find and fix the bug in the active file', mode: 'fix' },
+  { label: 'Write tests', prompt: 'Write unit tests for the active file', mode: 'tests' },
 ];
 
 const MODE_OPTIONS: Array<{ id: TaskMode; label: string }> = [
@@ -550,626 +542,497 @@ export function App() {
     );
   };
 
-  const allowedCount = stream.filter((s) => s.response?.allowed).length;
-  const blockedCount = stream.filter((s) => s.response && !s.response.allowed).length;
-  const strippedCount = stream.reduce(
-    (acc, s) => acc + (s.response?.metrics.proseStrippedLines ?? 0),
-    0
-  );
-
   return (
-    <div className="flex flex-col h-screen bg-zinc-950 text-zinc-100 overflow-hidden">
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
-            <Code2 className="w-4 h-4 text-emerald-400" />
+    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      <header className="z-10 flex h-14 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950 px-4 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
+            <Code2 className="h-4 w-4 text-emerald-400" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight font-mono">CODEONLY // AI</span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                {communicationStyle === 'pair' ? 'PAIR + STRICT' : 'STRICT'}
-              </span>
-            </div>
-            <p className="hidden sm:block text-[11px] text-zinc-500">
-              AST-analyzed coding engine with Pair Chat, Voice I/O, Dev Comms & non-coding guardrail.
-            </p>
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">CodeOnly</h1>
+            <p className="hidden text-[11px] text-zinc-500 sm:block">A focused coding assistant</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 overflow-x-auto max-w-full">
-            {MODE_OPTIONS.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => handleModeChange(m.id)}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                  mode === m.id
-                    ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
-            <button
-              type="button"
-              onClick={() => setCommunicationStyle('pair')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                communicationStyle === 'pair'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-              title="Pair Programmer mode: explains tradeoffs, asks clarifying questions, and writes code"
-            >
-              <MessageSquare className="w-3 h-3" />
-              Pair Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => setCommunicationStyle('strict')}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                communicationStyle === 'strict'
-                  ? 'bg-zinc-800 text-emerald-300 border border-emerald-500/30'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-              title="Pure code output with zero prose"
-            >
-              Strict Code
-            </button>
-          </div>
-
-          <div className="hidden xl:flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
-            {STRICTNESS_OPTIONS.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStrictness(s.id)}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                  strictness === s.id
-                    ? 'bg-zinc-800 text-emerald-300 border border-emerald-500/30'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            aria-label="Target language"
-            className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-emerald-500"
-          >
-            {LANGUAGES.map((l) => (
-              <option key={l} value={l}>
-                {l === 'auto' ? 'lang: auto' : l}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (autoSpeak && 'speechSynthesis' in window) window.speechSynthesis.cancel();
-              setAutoSpeak((v) => !v);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-mono transition ${
-              autoSpeak
-                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400'
-            }`}
-            title="Toggle automatic voice readout"
-          >
-            {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-200 transition"
-          >
-            <Settings2 className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{providerConfig.provider}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="Open model settings"
+          className="inline-flex h-9 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          <Settings2 className="h-3.5 w-3.5 text-emerald-400" />
+          <span>Settings</span>
+          <span className="hidden border-l border-zinc-700 pl-2 capitalize text-zinc-500 sm:inline">
+            {providerConfig.provider === 'openai-compatible' ? 'Custom API' : providerConfig.provider}
+          </span>
+        </button>
       </header>
 
-      {/* Mobile Tab Switcher */}
-      <div className="lg:hidden grid grid-cols-2 border-b border-zinc-800 bg-zinc-900/50 text-xs font-mono">
+      <div className="grid shrink-0 grid-cols-2 border-b border-zinc-800 bg-zinc-950 lg:hidden">
         <button
           type="button"
           onClick={() => setMobileTab('terminal')}
-          className={`py-2 flex items-center justify-center gap-1.5 border-b-2 transition ${
+          className={`border-b-2 py-2.5 text-sm transition ${
             mobileTab === 'terminal'
-              ? 'border-emerald-400 text-emerald-300 bg-zinc-900'
-              : 'border-transparent text-zinc-400'
+              ? 'border-emerald-400 text-zinc-100'
+              : 'border-transparent text-zinc-500 hover:text-zinc-300'
           }`}
         >
-          <Terminal className="w-3.5 h-3.5" />
-          Terminal ({stream.length})
+          Chat{stream.length > 0 ? ` (${stream.length})` : ''}
         </button>
         <button
           type="button"
           onClick={() => setMobileTab('studio')}
-          className={`py-2 flex items-center justify-center gap-1.5 border-b-2 transition ${
+          className={`border-b-2 py-2.5 text-sm transition ${
             mobileTab === 'studio'
-              ? 'border-emerald-400 text-emerald-300 bg-zinc-900'
-              : 'border-transparent text-zinc-400'
+              ? 'border-emerald-400 text-zinc-100'
+              : 'border-transparent text-zinc-500 hover:text-zinc-300'
           }`}
         >
-          <FileCode2 className="w-3.5 h-3.5" />
-          Code Studio ({files.length})
+          Code{files.length > 1 ? ` (${files.length})` : ''}
         </button>
       </div>
 
-      {/* Main Split Workspace */}
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
-        {/* Left Pane: Prompt & Guardrail Stream */}
+      <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         <section
-          className={`${
-            mobileTab === 'terminal' ? 'flex' : 'hidden lg:flex'
-          } lg:col-span-5 flex-col lg:border-r border-zinc-800/80 min-h-0 bg-zinc-950`}
+          className={`${mobileTab === 'terminal' ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col border-zinc-800/80 bg-zinc-950 lg:col-span-5 lg:border-r`}
         >
-          <div className="px-3.5 py-2.5 border-b border-zinc-900 bg-zinc-900/20">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                Blueprints, Comms & Guardrail Test
-              </span>
-              {stream.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setStream([])}
-                  className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Clear
-                </button>
-              )}
+          <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/70 px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-medium text-zinc-100">Chat</h2>
+              <p className="mt-0.5 text-[11px] text-zinc-500">Describe what you want to build</p>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_PROMPTS.map((qp) => (
-                <button
-                  key={qp.label}
-                  type="button"
-                  onClick={() => submitPrompt(qp.prompt, qp.mode ?? 'generate')}
-                  disabled={loading}
-                  className={`px-2 py-1 rounded-md text-[11px] font-mono border transition ${
-                    qp.isGuardrailTest
-                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
-                      : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-200'
-                  }`}
-                >
-                  {qp.label}
-                </button>
-              ))}
-            </div>
+            {stream.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setStream([])}
+                aria-label="Clear conversation"
+                title="Clear conversation"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">New chat</span>
+              </button>
+            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5">
             {stream.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
-                <Terminal className="w-9 h-9 text-zinc-700 mb-2.5" />
-                <h2 className="text-sm font-semibold text-zinc-200">
-                  Coding-Only & Pair Communication Terminal
-                </h2>
-                <p className="text-xs text-zinc-500 max-w-sm mt-1.5 leading-relaxed">
-                  Type or speak a coding prompt. In <strong>Pair Chat</strong> mode, CodeOnly AI
-                  explains engineering tradeoffs and asks smart clarifying questions when needed
-                  while keeping generated files clean.
+              <div className="mx-auto flex h-full min-h-[300px] max-w-md flex-col justify-center">
+                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <h3 className="text-xl font-semibold tracking-tight text-zinc-100">
+                  What would you like to build?
+                </h3>
+                <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-400">
+                  Describe a feature, share a bug, or ask for tests. Your code will appear in the workspace.
                 </p>
+                <div className="mt-6 flex flex-wrap gap-2">
+                  {QUICK_PROMPTS.map((quickPrompt) => (
+                    <button
+                      key={quickPrompt.label}
+                      type="button"
+                      onClick={() => {
+                        handleModeChange(quickPrompt.mode ?? 'generate');
+                        submitPrompt(quickPrompt.prompt, quickPrompt.mode ?? 'generate');
+                      }}
+                      disabled={loading}
+                      className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-emerald-500/40 hover:bg-zinc-900 hover:text-emerald-200 disabled:opacity-50"
+                    >
+                      {quickPrompt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
-              stream.map((entry) => {
-                const res = entry.response;
-                return (
-                  <div
-                    key={entry.id}
-                    className="rounded-xl border border-zinc-800/90 bg-zinc-900/40 overflow-hidden"
-                  >
-                    <div className="px-3.5 py-2.5 border-b border-zinc-800/70 flex items-start justify-between gap-2">
-                      <div className="text-xs font-mono text-zinc-100 whitespace-pre-wrap">
-                        <span className="text-emerald-400 mr-1.5">$</span>
-                        {entry.prompt}
-                      </div>
-                      <span className="text-[10px] font-mono text-zinc-600 shrink-0">
-                        {entry.timestamp}
-                      </span>
-                    </div>
-
-                    {!res && !entry.error && (
-                      <div className="px-3.5 py-2.5 text-xs font-mono text-zinc-400 animate-pulse">
-                        Evaluating guardrail & synthesizing code...
-                      </div>
-                    )}
-
-                    {entry.error && (
-                      <div className="px-3.5 py-2.5 text-xs font-mono text-rose-300 bg-rose-950/30 flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>{entry.error}</span>
-                      </div>
-                    )}
-
-                    {res && res.allowed && (
-                      <div className="px-3.5 py-2.5 space-y-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-semibold">
-                            <ShieldCheck className="w-3 h-3" />
-                            ALLOWED
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono">
-                            {res.guardrail.category}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono">
-                            {res.primaryLanguage}
-                          </span>
-                          {res.analysis && (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-emerald-300 text-[10px] font-mono">
-                              Grade {res.analysis.maintainabilityGrade} · C={res.analysis.totalComplexity}
-                            </span>
-                          )}
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] font-mono">
-                            {res.metrics.linesGenerated}L · {res.metrics.durationMs}ms
-                          </span>
-                          {res.communication?.spokenSummary && (
-                            <button
-                              type="button"
-                              onClick={() => speakText(res.communication!.spokenSummary, entry.id)}
-                              className={`ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition ${
-                                speakingId === entry.id
-                                  ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
-                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                              }`}
-                              title="Read summary aloud"
-                            >
-                              <Volume2 className="w-3 h-3" />
-                              {speakingId === entry.id ? 'Stop' : 'Speak'}
-                            </button>
-                          )}
+              <div className="space-y-6">
+                {stream.map((entry) => {
+                  const response = entry.response;
+                  return (
+                    <article key={entry.id} className="space-y-3">
+                      <div className="flex justify-end">
+                        <div className="max-w-[90%] rounded-2xl rounded-br-md bg-zinc-800/80 px-3.5 py-3">
+                          <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-100">
+                            {entry.prompt}
+                          </p>
+                          <p className="mt-1.5 text-right text-[10px] text-zinc-500">{entry.timestamp}</p>
                         </div>
+                      </div>
 
-                        {res.communication && res.communication.style === 'pair' && (
-                          <div className="rounded-lg bg-cyan-950/20 border border-cyan-500/25 px-2.5 py-2 space-y-2">
-                            <div className="text-[11px] text-cyan-100/90 leading-relaxed">
-                              {res.communication.message}
+                      <div className="flex items-start gap-2.5">
+                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10">
+                          <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-3 pt-1">
+                          {!response && !entry.error && (
+                            <p className="animate-pulse text-sm text-zinc-400">Working on it…</p>
+                          )}
+
+                          {entry.error && (
+                            <div className="flex items-start gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 px-3 py-2.5 text-sm text-rose-300">
+                              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                              <span>{entry.error}</span>
                             </div>
-                            {res.communication.clarification && (
-                              <div className="space-y-1.5 pt-1 border-t border-cyan-500/20">
-                                <div className="text-[11px] font-medium text-cyan-300">
-                                  {res.communication.clarification.question}
-                                </div>
-                                <div className="flex flex-wrap gap-1">
-                                  {res.communication.clarification.suggestions.map((sug) => (
-                                    <button
-                                      key={sug}
-                                      type="button"
-                                      onClick={() => submitPrompt(sug, 'generate')}
-                                      disabled={loading}
-                                      className="px-2 py-1 rounded bg-cyan-500/10 hover:bg-cyan-500/25 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 transition text-left"
-                                    >
-                                      {sug}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
+                          )}
 
-                        {res.intelligence && (
-                          <div className="text-[10px] font-mono text-zinc-400 bg-zinc-950/60 border border-zinc-800/70 rounded-md px-2 py-1 space-y-0.5">
-                            <div className="text-emerald-300/90">
-                              INTENT: {res.intelligence.intent}
-                              {res.intelligence.healedIssues > 0 && (
-                                <span className="ml-2 text-amber-300">
-                                  · Self-Healed {res.intelligence.healedIssues} issue(s)
+                          {response?.allowed && (
+                            <div className="space-y-3">
+                              {response.communication?.style === 'pair' && response.communication.message && (
+                                <p className="text-sm leading-relaxed text-zinc-300">
+                                  {response.communication.message}
+                                </p>
+                              )}
+
+                              {response.communication?.clarification && (
+                                <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+                                  <p className="text-sm text-zinc-200">
+                                    {response.communication.clarification.question}
+                                  </p>
+                                  <div className="mt-2 flex flex-wrap gap-1.5">
+                                    {response.communication.clarification.suggestions.map((suggestion) => (
+                                      <button
+                                        key={suggestion}
+                                        type="button"
+                                        onClick={() => submitPrompt(suggestion, 'generate')}
+                                        disabled={loading}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-left text-xs text-zinc-300 transition hover:border-emerald-500/40 hover:text-emerald-200 disabled:opacity-50"
+                                      >
+                                        {suggestion}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFiles(response.files);
+                                  setActiveFileIdx(0);
+                                  setMobileTab('studio');
+                                }}
+                                className="group flex w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 text-left transition hover:border-emerald-500/30 hover:bg-zinc-900"
+                              >
+                                <span className="min-w-0">
+                                  <span className="flex items-center gap-2 text-sm font-medium text-zinc-100">
+                                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+                                    Code is ready
+                                  </span>
+                                  <span className="mt-1 block truncate text-xs text-zinc-500">
+                                    {response.files.map((file) => file.filename).join(' · ')}
+                                  </span>
                                 </span>
+                                <span className="shrink-0 text-xs text-emerald-300 group-hover:text-emerald-200">
+                                  Open code →
+                                </span>
+                              </button>
+
+                              {response.communication?.spokenSummary && (
+                                <button
+                                  type="button"
+                                  onClick={() => speakText(response.communication!.spokenSummary, entry.id)}
+                                  className="inline-flex items-center gap-1.5 text-xs text-zinc-500 transition hover:text-zinc-200"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                  {speakingId === entry.id ? 'Stop reading' : 'Read summary'}
+                                </button>
                               )}
                             </div>
-                            <div className="text-zinc-500 truncate">
-                              {res.intelligence.steps.join(' → ')}
-                            </div>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFiles(res.files);
-                            setActiveFileIdx(0);
-                            setMobileTab('studio');
-                          }}
-                          className="text-[11px] font-mono text-zinc-400 hover:text-emerald-300 transition text-left"
-                        >
-                          Opened {res.files.map((f) => f.filename).join(', ')} in Code Studio →
-                        </button>
-                      </div>
-                    )}
+                          )}
 
-                    {res && !res.allowed && (
-                      <div className="px-3.5 py-2.5 bg-rose-950/20 space-y-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono font-semibold">
-                            <ShieldAlert className="w-3 h-3" />
-                            BLOCKED · {res.guardrail.category.toUpperCase()}
-                          </span>
+                          {response && !response.allowed && (
+                            <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3">
+                              <div className="flex items-center gap-2 text-sm font-medium text-rose-300">
+                                <ShieldAlert className="h-4 w-4" />
+                                This request was blocked
+                              </div>
+                              <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-rose-200/80">
+                                {response.refusal ?? response.rawCode}
+                              </p>
+                            </div>
+                          )}
                         </div>
-                        <pre className="text-[11px] font-mono text-rose-300/90 whitespace-pre-wrap leading-relaxed">
-                          {res.rawCode}
-                        </pre>
                       </div>
-                    )}
-                  </div>
-                );
-              })
+                    </article>
+                  );
+                })}
+                <div ref={streamEndRef} />
+              </div>
             )}
-            <div ref={streamEndRef} />
           </div>
 
-          <div className="p-3 border-t border-zinc-800/80 bg-zinc-900/30 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <label className="inline-flex items-center gap-1.5 text-zinc-400 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={useActiveContext}
-                  onChange={(e) => setUseActiveContext(e.target.checked)}
-                  className="rounded border-zinc-700 bg-zinc-900 accent-emerald-500"
-                />
-                <span>Use {activeFile?.filename}</span>
-              </label>
-
-              {liveGuardrail && (
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] border ${
-                    liveGuardrail.allowed
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                  }`}
-                >
-                  {liveGuardrail.allowed ? (
-                    <>
-                      <ShieldCheck className="w-3 h-3" />
-                      {liveGuardrail.category} · {liveGuardrail.detectedLanguage}
-                    </>
-                  ) : (
-                    <>
-                      <ShieldAlert className="w-3 h-3" />
-                      NON_CODING_BLOCKED
-                    </>
-                  )}
-                </span>
-              )}
-
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => submitPrompt(`Fix bugs in ${activeFile?.filename}`, 'fix')}
-                  disabled={loading}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
-                >
-                  <Wrench className="w-3 h-3 text-amber-400" />
-                  Fix
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt('Add error handling with try/catch', 'refactor')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
-                >
-                  +Try/Catch
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt('Add memoization cache', 'refactor')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
-                >
-                  +Memoize
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt('Convert to Python', 'refactor')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
-                >
-                  →Py
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt(`Write unit tests for ${activeFile?.filename}`, 'tests')}
-                  disabled={loading}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-mono transition"
-                >
-                  <FlaskConical className="w-3 h-3 text-cyan-400" />
-                  Tests
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt(`Write a PR description for ${activeFile?.filename}`, 'comms')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
-                >
-                  PR Desc
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt(`Generate a conventional commit message for ${activeFile?.filename}`, 'comms')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
-                >
-                  Commit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => submitPrompt(`Write a Slack status update for ${activeFile?.filename}`, 'comms')}
-                  disabled={loading}
-                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-mono transition"
-                >
-                  Slack
-                </button>
-              </div>
-            </div>
-
-            <div className="flex gap-2">
+          <div className="shrink-0 border-t border-zinc-800/80 bg-zinc-950 p-3 sm:p-4">
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-2.5 shadow-lg shadow-black/10 focus-within:border-zinc-700">
               <textarea
                 rows={2}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
+                onChange={(event) => setPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
                     submitPrompt();
                   }
                 }}
-                placeholder="Type or click Mic to speak a coding, debug, comms, or test prompt..."
-                className="flex-1 resize-none rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                aria-label="Your coding request"
+                placeholder="Ask for code, a fix, or tests…"
+                className="max-h-36 min-h-[64px] w-full resize-y bg-transparent px-2 py-1 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
-              <button
-                type="button"
-                onClick={toggleVoiceInput}
-                title={listening ? 'Stop voice dictation' : 'Speak prompt (Voice Input)'}
-                className={`px-2.5 rounded-xl border text-xs inline-flex items-center justify-center transition ${
-                  listening
-                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse'
-                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-                }`}
-              >
-                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => submitPrompt()}
-                disabled={loading || !prompt.trim()}
-                className="px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Run
-              </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <label className="sr-only" htmlFor="task-mode">Task type</label>
+                  <select
+                    id="task-mode"
+                    value={mode}
+                    onChange={(event) => handleModeChange(event.target.value as TaskMode)}
+                    className="h-8 max-w-36 rounded-lg border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-300 outline-none transition focus:border-emerald-500"
+                  >
+                    {MODE_OPTIONS.map((option) => (
+                      <option key={option.id} value={option.id}>{option.label}</option>
+                    ))}
+                  </select>
+
+                  <label
+                    title={mode === 'generate' ? (activeFile ? `Include ${activeFile.filename} as context` : 'Include active file as context') : 'The active file is included for this task'}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-80"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={useActiveContext || mode !== 'generate'}
+                      disabled={mode !== 'generate'}
+                      onChange={(event) => setUseActiveContext(event.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
+                    />
+                    <span>Use file</span>
+                  </label>
+                </div>
+
+                <div className="ml-auto flex items-center gap-1.5">
+                  <details className="relative">
+                    <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200">
+                      <Settings2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Options</span>
+                    </summary>
+                    <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl">
+                      <p className="mb-3 text-xs font-medium text-zinc-200">Response options</p>
+                      <div className="space-y-3">
+                        <label className="block space-y-1.5 text-xs text-zinc-400">
+                          <span>Language</span>
+                          <select
+                            value={language}
+                            onChange={(event) => setLanguage(event.target.value)}
+                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                          >
+                            {LANGUAGES.map((item) => (
+                              <option key={item} value={item}>{item === 'auto' ? 'Auto-detect' : item}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block space-y-1.5 text-xs text-zinc-400">
+                          <span>Output format</span>
+                          <select
+                            value={strictness}
+                            onChange={(event) => setStrictness(event.target.value as StrictnessMode)}
+                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                          >
+                            {STRICTNESS_OPTIONS.map((option) => (
+                              <option key={option.id} value={option.id}>{option.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block space-y-1.5 text-xs text-zinc-400">
+                          <span>Response style</span>
+                          <select
+                            value={communicationStyle}
+                            onChange={(event) => setCommunicationStyle(event.target.value as CommunicationStyle)}
+                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                          >
+                            <option value="pair">Pair chat</option>
+                            <option value="strict">Strict code</option>
+                          </select>
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={autoSpeak}
+                            onChange={(event) => {
+                              if (autoSpeak && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+                              setAutoSpeak(event.target.checked);
+                            }}
+                            className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
+                          />
+                          Read summaries aloud
+                        </label>
+                      </div>
+                    </div>
+                  </details>
+
+                  <button
+                    type="button"
+                    onClick={toggleVoiceInput}
+                    aria-label={listening ? 'Stop voice input' : 'Use voice input'}
+                    title={listening ? 'Stop voice input' : 'Use voice input'}
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                      listening
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => submitPrompt()}
+                    disabled={loading || !prompt.trim()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Send</span>
+                  </button>
+                </div>
+              </div>
             </div>
+            {liveGuardrail && prompt.trim() && !liveGuardrail.allowed && (
+              <p className="mt-2 px-1 text-[11px] text-amber-300/80">
+                This may be outside the coding scope. Try asking about software or code.
+              </p>
+            )}
           </div>
         </section>
 
-        {/* Right Pane: Code Studio, AST Inspector & Sandbox Runner */}
         <section
-          className={`${
-            mobileTab === 'studio' ? 'flex' : 'hidden lg:flex'
-          } lg:col-span-7 flex-col min-h-0 bg-zinc-950`}
+          className={`${mobileTab === 'studio' ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col bg-zinc-950 lg:col-span-7`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/30">
-            <div className="flex items-center gap-1 overflow-x-auto">
-              {files.map((f, idx) => (
-                <div
-                  key={`${f.filename}-${idx}`}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono whitespace-nowrap transition ${
-                    idx === activeFileIdx
-                      ? 'bg-zinc-800 text-emerald-300 border border-zinc-700'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setActiveFileIdx(idx)}
-                    className="inline-flex items-center gap-1.5"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5" />
-                    <span>{f.filename}</span>
-                  </button>
-                  {files.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteFile(idx)}
-                      className="text-zinc-500 hover:text-rose-400 ml-0.5"
-                      title={`Close ${f.filename}`}
+          <div className="shrink-0 border-b border-zinc-800/80 bg-zinc-950">
+            <div className="flex items-center justify-between gap-3 px-3 py-3 sm:px-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900">
+                  <FileCode2 className="h-4 w-4 text-zinc-300" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-medium text-zinc-100">Workspace</h2>
+                  {files.length > 1 ? (
+                    <select
+                      value={activeFileIdx}
+                      onChange={(event) => setActiveFileIdx(Number(event.target.value))}
+                      aria-label="Active file"
+                      className="mt-0.5 max-w-40 truncate bg-transparent text-[11px] text-zinc-500 outline-none hover:text-zinc-300"
                     >
-                      <X className="w-3 h-3" />
-                    </button>
+                      {files.map((file, index) => (
+                        <option key={`${file.filename}-${index}`} value={index}>{file.filename}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="mt-0.5 max-w-40 truncate text-[11px] text-zinc-500">
+                      {activeFile?.filename ?? 'No file selected'}
+                    </p>
                   )}
                 </div>
-              ))}
-              <button
-                type="button"
-                onClick={handleAddFile}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono text-zinc-400 hover:text-emerald-300 hover:bg-zinc-900 transition"
-                title="Add new file"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
+              </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setGithubModalOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-cyan-300 transition"
-                title="Import public GitHub repo or file"
-              >
-                <FolderGit2 className="w-3 h-3" />
-                GitHub
-              </button>
-              <button
-                type="button"
-                onClick={handleLoadBuggySample}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-amber-300 transition"
-              >
-                <Sparkles className="w-3 h-3" />
-                Buggy Sample
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditable((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-mono transition ${
-                  editable
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-                }`}
-              >
-                {editable ? <Eye className="w-3 h-3" /> : <Edit3 className="w-3 h-3" />}
-                {editable ? 'View' : 'Edit'}
-              </button>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
-                title="Download active file"
-              >
-                <Download className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadProjectZip(files)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
-                title="Export workspace as ZIP"
-              >
-                <Archive className="w-3 h-3" />
-                ZIP
-              </button>
-              <button
-                type="button"
-                onClick={handleRunSandbox}
-                disabled={sandboxRunning}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[11px] font-mono font-bold transition"
-              >
-                <Play className="w-3 h-3 fill-current" />
-                {sandboxRunning ? 'Running...' : 'Run Sandbox'}
-              </button>
+              <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  aria-label={copied ? 'Copied code' : 'Copy code'}
+                  title={copied ? 'Copied' : 'Copy code'}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span className="hidden md:inline">{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditable((value) => !value)}
+                  aria-label={editable ? 'Finish editing' : 'Edit code'}
+                  title={editable ? 'Finish editing' : 'Edit code'}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs transition ${
+                    editable
+                      ? 'bg-emerald-500/10 text-emerald-300'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100'
+                  }`}
+                >
+                  {editable ? <Eye className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
+                  <span className="hidden sm:inline">{editable ? 'Done' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunSandbox}
+                  disabled={sandboxRunning}
+                  aria-label={sandboxRunning ? 'Running code' : 'Run code'}
+                  title="Run in browser sandbox"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500 px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span className="hidden sm:inline">{sandboxRunning ? 'Running' : 'Run'}</span>
+                </button>
+
+                <details className="relative">
+                  <summary aria-label="More workspace actions" title="More actions" className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100">
+                    <span className="text-lg leading-none">···</span>
+                  </summary>
+                  <div className="absolute right-0 top-full z-30 mt-2 w-52 rounded-xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        handleAddFile();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add file
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        setGithubModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <FolderGit2 className="h-3.5 w-3.5" /> Import from GitHub
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        handleLoadBuggySample();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" /> Load a bug-fix example
+                    </button>
+                    <div className="my-1 border-t border-zinc-800" />
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        handleDownload();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download current file
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        downloadProjectZip(files);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <Archive className="h-3.5 w-3.5" /> Export workspace as ZIP
+                    </button>
+                  </div>
+                </details>
+              </div>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="min-h-0 flex-1 overflow-hidden">
             {activeFile && (
               <CodeViewer
                 code={activeFile.content}
@@ -1184,42 +1047,42 @@ export function App() {
           <AstInspector
             analysis={astAnalysis}
             fixing={loading}
-            onAutoFix={() => submitPrompt(`Fix all AST issues in ${activeFile?.filename}`, 'fix')}
+            onAutoFix={() => submitPrompt(`Fix all code issues in ${activeFile?.filename}`, 'fix')}
           />
 
           {sandboxOpen && (
-            <div className="h-56 border-t border-zinc-800 bg-zinc-900/50 flex flex-col">
-              <div className="flex items-center justify-between px-3.5 py-1.5 border-b border-zinc-800 bg-zinc-900">
-                <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-300">
-                  <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>SANDBOX OUTPUT</span>
-                  {sandboxResult && (
-                    <span className="text-zinc-500">({sandboxResult.durationMs}ms)</span>
-                  )}
+            <div className="flex h-56 shrink-0 flex-col border-t border-zinc-800 bg-zinc-950">
+              <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+                  <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                  Preview & output
+                  {sandboxResult && <span className="font-normal text-zinc-500">{sandboxResult.durationMs} ms</span>}
                 </div>
                 <button
                   type="button"
                   onClick={() => setSandboxOpen(false)}
-                  className="text-[11px] font-mono text-zinc-500 hover:text-zinc-200"
+                  aria-label="Close preview and output"
+                  className="rounded-md p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
                 >
-                  Close
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="flex-1 overflow-auto p-3 font-mono text-xs">
+              <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
+                {sandboxRunning && !sandboxResult && <p className="text-zinc-500">Running…</p>}
                 {sandboxResult?.kind === 'html' && sandboxResult.html && (
                   <iframe
-                    title="Live Sandbox Preview"
+                    title="Live code preview"
                     sandbox="allow-scripts"
                     srcDoc={sandboxResult.html}
-                    className="w-full h-full rounded-lg border border-zinc-800 bg-zinc-950"
+                    className="h-full w-full rounded-lg border border-zinc-800 bg-zinc-950"
                   />
                 )}
                 {sandboxResult?.error && (
-                  <div className="text-rose-400 whitespace-pre-wrap">{sandboxResult.error}</div>
+                  <div className="whitespace-pre-wrap text-rose-400">{sandboxResult.error}</div>
                 )}
-                {sandboxResult?.logs.map((log, i) => (
+                {sandboxResult?.logs.map((log, index) => (
                   <div
-                    key={i}
+                    key={index}
                     className={`py-0.5 whitespace-pre-wrap ${
                       log.level === 'error'
                         ? 'text-rose-400'
@@ -1237,27 +1100,6 @@ export function App() {
         </section>
       </main>
 
-      {/* Bottom Telemetry Bar */}
-      <footer className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-t border-zinc-800/80 bg-zinc-950 text-[11px] font-mono text-zinc-500">
-        <div className="flex flex-wrap items-center gap-3">
-          <span>
-            ENGINE: <strong className="text-zinc-300">{providerConfig.provider}</strong>
-          </span>
-          <span>
-            ALLOWED: <strong className="text-emerald-400">{allowedCount}</strong>
-          </span>
-          <span>
-            BLOCKED: <strong className="text-rose-400">{blockedCount}</strong>
-          </span>
-          <span>
-            PROSE_STRIPPED: <strong className="text-zinc-300">{strippedCount}L</strong>
-          </span>
-        </div>
-        <div className="hidden sm:block">
-          CLI: <code className="text-zinc-300">npm run cli -- "write dijkstra in python"</code>
-        </div>
-      </footer>
-
       <SettingsModal
         open={settingsOpen}
         config={providerConfig}
@@ -1267,43 +1109,39 @@ export function App() {
       />
 
       {githubModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-mono font-semibold text-zinc-100">
-                <FolderGit2 className="w-4 h-4 text-cyan-400" />
-                <span>Import from Public GitHub</span>
-              </div>
+              <h2 className="text-sm font-semibold text-zinc-100">Import code from GitHub</h2>
               <button
                 type="button"
                 onClick={() => setGithubModalOpen(false)}
-                className="text-zinc-500 hover:text-zinc-200"
+                aria-label="Close GitHub import"
+                className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
               >
-                <X className="w-4 h-4" />
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-xs text-zinc-400">
-              Paste a public repository URL (e.g. <code className="text-zinc-200">owner/repo</code> or{' '}
-              <code className="text-zinc-200">https://github.com/owner/repo</code>) or a single file URL to load into Code Studio.
+            <p className="text-sm leading-relaxed text-zinc-400">
+              Paste a public repository or file URL, or use the short format <code className="text-zinc-200">owner/repo</code>.
             </p>
             <input
               type="text"
               value={githubUrl}
-              onChange={(e) => setGithubUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleImportGitHub();
+              onChange={(event) => setGithubUrl(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleImportGitHub();
               }}
               placeholder="https://github.com/owner/repo"
-              className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-cyan-500"
+              aria-label="GitHub repository URL"
+              className="h-10 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-500 focus:border-emerald-500"
             />
-            {githubError && (
-              <div className="text-xs font-mono text-rose-400">{githubError}</div>
-            )}
+            {githubError && <p className="text-sm text-rose-400">{githubError}</p>}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setGithubModalOpen(false)}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-300"
+                className="rounded-lg border border-zinc-800 px-3 py-2 text-xs text-zinc-300 transition hover:bg-zinc-900"
               >
                 Cancel
               </button>
@@ -1311,9 +1149,9 @@ export function App() {
                 type="button"
                 onClick={handleImportGitHub}
                 disabled={githubImporting || !githubUrl.trim()}
-                className="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-zinc-950 text-xs font-mono font-bold"
+                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {githubImporting ? 'Importing...' : 'Import Files'}
+                {githubImporting ? 'Importing…' : 'Import files'}
               </button>
             </div>
           </div>
@@ -1322,4 +1160,5 @@ export function App() {
     </div>
   );
 }
+
 export default App;
