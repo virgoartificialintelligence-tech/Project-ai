@@ -46,6 +46,8 @@ export {
 } from './communication.js';
 export { evaluateGuardrail } from './guardrail.js';
 export { runChatAssistant } from './chat.js';
+export { assistantPlugins, createPluginRegistry } from './plugins/index.js';
+export type { AssistantPlugin, PluginResult } from './plugins/index.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
 export { DEFAULT_MODELS } from './providers.js';
