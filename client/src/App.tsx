@@ -84,12 +84,24 @@ interface SpeechRecognitionLike {
 
 const DEFAULT_MODELS: Record<ProviderType, string> = {
   local: 'codeonly-local-v1',
+  free: 'openai',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
   gemini: 'gemini-2.0-flash',
   ollama: 'qwen2.5-coder:7b',
   'openai-compatible': 'gpt-4o-mini',
 };
+
+/**
+ * The provider id is an internal enum; `free` and `openai-compatible` need a
+ * human label so the header and the per-reply trace read like English.
+ */
+function providerLabel(provider: ProviderType): string {
+  if (provider === 'openai-compatible') return 'Custom API';
+  if (provider === 'free') return 'Free (no key)';
+  if (provider === 'local') return 'Offline';
+  return provider;
+}
 
 const BUGGY_SAMPLE = `// Paste any code here or click Auto-Fix / Gen Tests / Audit
 var items = [10, 20, 30];
@@ -225,6 +237,7 @@ function loadSavedSession(): {
 
 const VALID_PROVIDERS: ProviderConfig['provider'][] = [
   'local',
+  'free',
   'openai',
   'anthropic',
   'gemini',
@@ -511,9 +524,22 @@ export function App() {
           apiKey: providerConfig.apiKey || undefined,
           baseUrl: providerConfig.baseUrl || undefined,
         });
-        if (!result.ok) throw new Error(result.error);
-
-        const chatResponse = result.data as ChatResponse;
+        let chatResponse: ChatResponse;
+        if (result.ok) {
+          chatResponse = result.data as ChatResponse;
+        } else {
+          // Last resort, so a chat turn never dead-ends: when a cloud or free
+          // provider fails (rate limit, missing key, offline), the built-in
+          // offline responder answers instead and the reason is shown above it.
+          if (providerConfig.provider === 'local') throw new Error(result.error);
+          const offline = await localChat({ prompt: text, history, provider: 'local' });
+          if (!offline.ok) throw new Error(result.error);
+          chatResponse = {
+            ...(offline.data as ChatResponse),
+            degraded: true,
+            degradedReason: result.error,
+          };
+        }
         setStream((prev) => prev.map((item) =>
           item.id === entryId ? { ...item, chatResponse } : item
         ));
@@ -705,7 +731,7 @@ export function App() {
           <Settings2 className="h-3.5 w-3.5 text-emerald-400" />
           <span>Settings</span>
           <span className="hidden border-l border-zinc-700 pl-2 capitalize text-zinc-500 sm:inline">
-            {providerConfig.provider === 'openai-compatible' ? 'Custom API' : providerConfig.provider}
+            {providerLabel(providerConfig.provider)}
           </span>
         </button>
       </header>
@@ -775,8 +801,11 @@ export function App() {
                     : 'Describe a feature, share a bug, or ask for tests. Generated code will appear in the workspace.'}
                 </p>
                 {isChatMode && providerConfig.provider === 'local' && (
-                  <p className="mt-3 max-w-sm rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-200/80">
-                    General chat needs a configured model. Open Settings and choose OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible provider; the built-in engine is code-only.
+                  <p className="mt-3 max-w-sm rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs leading-relaxed text-emerald-200/80">
+                    Chat runs offline with the built-in responder — no key, no network. It answers arithmetic,
+                    conversions, dates, text questions, pasted code, and common technical topics exactly, and says
+                    so when a question needs a real model. For open-ended answers, Settings has a{' '}
+                    <span className="font-mono">free</span> option that needs no key or sign-up.
                   </p>
                 )}
                 <div className="mt-6 flex flex-wrap gap-2">
@@ -833,10 +862,16 @@ export function App() {
 
                           {chatResponse && (
                             <div className="space-y-3">
+                              {chatResponse.degraded && chatResponse.degradedReason && (
+                                <p className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-200/80">
+                                  {chatResponse.degradedReason} Answered offline below instead.
+                                </p>
+                              )}
                               <AssistantMessage content={chatResponse.content} />
                               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-900 pt-2">
                                 <span className="text-[10px] text-zinc-600">
-                                  {chatResponse.provider === 'openai-compatible' ? 'Custom API' : chatResponse.provider} · {chatResponse.model}
+                                  {chatResponse.degraded ? 'Offline fallback' : providerLabel(chatResponse.provider)} ·{' '}
+                                  {chatResponse.model}
                                 </span>
                                 <button
                                   type="button"

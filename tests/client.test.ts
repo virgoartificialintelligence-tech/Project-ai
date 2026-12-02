@@ -182,6 +182,19 @@ describe('generation progress wiring', () => {
     }
   });
 
+  it('serves general chat from the browser build with no key configured', async () => {
+    // The GitHub Pages build calls runChatAssistant directly, which is what this
+    // reproduces: a default install must answer chat, not throw.
+    const { localChat } = await import('../client/src/api.js');
+    const result = await localChat({ prompt: 'what is 12 * (3 + 4)?' });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect((result.data as { content: string }).content).toContain('**84**');
+      expect((result.data as { provider: string }).provider).toBe('local');
+    }
+  });
+
   it('still rejects invalid payloads before any work', async () => {
     const { localGenerateWithProgress } = await import('../client/src/api.js');
     const seen: string[] = [];

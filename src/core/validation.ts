@@ -29,6 +29,7 @@ export const COMMUNICATION_STYLES: readonly CommunicationStyle[] = ['strict', 'p
 
 export const PROVIDER_TYPES: readonly ProviderType[] = [
   'local',
+  'free',
   'openai',
   'anthropic',
   'gemini',

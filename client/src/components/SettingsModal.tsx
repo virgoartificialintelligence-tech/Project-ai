@@ -24,7 +24,8 @@ interface SettingsModalProps {
 }
 
 const PROVIDER_INFO: Array<{ id: ProviderType; label: string; desc: string; needsKey: boolean }> = [
-  { id: 'local', label: 'Built-in Local Engine', desc: 'Offline code generation and static analysis; no general chat', needsKey: false },
+  { id: 'local', label: 'Built-in (offline)', desc: 'Chat answers offline without a key; code generation and analysis run locally', needsKey: false },
+  { id: 'free', label: 'Free (no key)', desc: 'General chat through a shared keyless endpoint — no sign-up, rate-limited', needsKey: false },
   { id: 'openai', label: 'OpenAI', desc: 'General chat and coding via the OpenAI API', needsKey: true },
   { id: 'anthropic', label: 'Anthropic', desc: 'General chat and coding via the Anthropic API', needsKey: true },
   { id: 'gemini', label: 'Google Gemini', desc: 'General chat and coding via Google AI', needsKey: true },
@@ -105,6 +106,22 @@ export function SettingsModal({
               />
             </div>
 
+            {config.provider === 'free' && (
+              <p className="text-[10px] leading-relaxed text-zinc-500">
+                Your message goes to a public endpoint (text.pollinations.ai) run by Pollinations AI, not to us or to
+                a paid provider. It allows one request at a time per network and a daily cap, so it can occasionally
+                answer with a rate-limit notice. Avoid sending anything confidential.
+              </p>
+            )}
+
+            {config.provider === 'local' && (
+              <p className="text-[10px] leading-relaxed text-zinc-500">
+                Fully offline: nothing leaves this device. Chat answers arithmetic, conversions, dates, text
+                questions, pasted code and a fixed reference of technical topics, and states plainly when a
+                question needs a full language model.
+              </p>
+            )}
+
             {selectedMeta.needsKey && (
               <div>
                 <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-1">
@@ -172,7 +189,8 @@ export function SettingsModal({
 
         <div className="flex items-center justify-between px-5 py-3.5 border-t border-zinc-800 bg-zinc-900/40">
           <span className="max-w-xs text-[11px] leading-relaxed text-zinc-500">
-            General chat needs a chat-capable model. The built-in engine is code-only; for Ollama, choose a general-purpose model.
+            Nothing here is required: the built-in engine answers chat offline and writes code with no key. Add a
+            key only for open-ended conversation or cloud code generation.
           </span>
           <button
             type="button"
