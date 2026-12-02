@@ -39,6 +39,16 @@ export const DEFAULT_MODELS: Record<ProviderType, string> = {
  * Wraps fetch so DNS/connection/TLS failures surface as a clear ProviderError
  * ("fetch failed" alone tells a user nothing) while keeping HTTP responses intact.
  */
+/**
+ * Server-side env vars are optional. In the browser (the GitHub Pages build has no
+ * backend) `process` does not exist, so it must be feature-detected rather than
+ * dereferenced — an unguarded `process.env` throws a ReferenceError.
+ */
+function envKey(name: string): string | undefined {
+  if (typeof process === 'undefined' || !process.env) return undefined;
+  return process.env[name];
+}
+
 async function providerFetch(
   label: string,
   url: string,
@@ -125,7 +135,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   );
 
   if (provider === 'openai' || provider === 'openai-compatible') {
-    const apiKey = params.apiKey?.trim() || process.env.OPENAI_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('OPENAI_API_KEY');
     if (!apiKey) {
       throw new RequestError(`Missing API key for ${provider}. Provide an API key in Settings or switch to Built-in Local Engine.`);
     }
@@ -161,7 +171,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   }
 
   if (provider === 'anthropic') {
-    const apiKey = params.apiKey?.trim() || process.env.ANTHROPIC_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('ANTHROPIC_API_KEY');
     if (!apiKey) {
       throw new RequestError('Missing Anthropic API key. Provide one in Settings or switch to Built-in Local Engine.');
     }
@@ -199,7 +209,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   }
 
   if (provider === 'gemini') {
-    const apiKey = params.apiKey?.trim() || process.env.GEMINI_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('GEMINI_API_KEY');
     if (!apiKey) {
       throw new RequestError('Missing Gemini API key. Provide one in Settings or switch to Built-in Local Engine.');
     }
@@ -278,7 +288,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   ];
 
   if (provider === 'openai' || provider === 'openai-compatible') {
-    const apiKey = params.apiKey?.trim() || process.env.OPENAI_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('OPENAI_API_KEY');
     if (!apiKey) {
       throw new RequestError(`Missing API key for ${provider}. Add one in Settings or select a configured local model.`);
     }
@@ -302,7 +312,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   }
 
   if (provider === 'anthropic') {
-    const apiKey = params.apiKey?.trim() || process.env.ANTHROPIC_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('ANTHROPIC_API_KEY');
     if (!apiKey) {
       throw new RequestError('Missing Anthropic API key. Add one in Settings or select a configured local model.');
     }
@@ -333,7 +343,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   }
 
   if (provider === 'gemini') {
-    const apiKey = params.apiKey?.trim() || process.env.GEMINI_API_KEY;
+    const apiKey = params.apiKey?.trim() || envKey('GEMINI_API_KEY');
     if (!apiKey) {
       throw new RequestError('Missing Gemini API key. Add one in Settings or select a configured local model.');
     }

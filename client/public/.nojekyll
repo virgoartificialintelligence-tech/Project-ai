@@ -1,0 +1,5 @@
+Blank `public/.nojekyll` marker — committed as `client/public/.nojekyll`.
+
+GitHub Pages runs Jekyll by default, which ignores directories whose names start
+with an underscore. Vite emits hashed asset files, and future builds may include
+underscore-prefixed chunks, so the marker keeps the build output intact.

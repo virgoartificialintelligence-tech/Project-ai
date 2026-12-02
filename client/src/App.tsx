@@ -35,6 +35,7 @@ import type {
   StrictnessMode,
   TaskMode,
 } from '../../src/core/types';
+import { localAnalyze, localChat, localGenerate, localGuardrail, localImportGitHub } from './api';
 import { AssistantMessage } from './components/AssistantMessage';
 import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
@@ -166,22 +167,6 @@ function inferLanguageFromFilename(filename: string): string {
     md: 'markdown',
   };
   return map[ext] ?? 'typescript';
-}
-
-/**
- * Reads a JSON response without assuming the server always returned JSON. Proxy
- * and gateway failures return HTML, where `res.json()` would throw a confusing
- * "Unexpected token '<'" instead of a useful message.
- */
-async function readJsonResponse(res: Response): Promise<Record<string, unknown>> {
-  const text = await res.text().catch(() => '');
-  if (!text) return {};
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return { error: text.slice(0, 300) };
-  }
 }
 
 function loadSavedSession(): {
@@ -358,18 +343,14 @@ export function App() {
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch('/api/guardrail', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: trimmed,
-            activeCode: useActiveContext || mode !== 'generate' ? activeFile?.content : undefined,
-            explicitMode: mode,
-            explicitLanguage: language,
-          }),
+        const result = localGuardrail({
+          prompt: trimmed,
+          activeCode: useActiveContext || mode !== 'generate' ? activeFile?.content : undefined,
+          explicitMode: mode,
+          explicitLanguage: language,
         });
-        if (res.ok) {
-          setLiveGuardrail((await res.json()) as GuardrailResult);
+        if (result.ok) {
+          setLiveGuardrail(result.data);
         }
       } catch {
         // ignore transient network errors
@@ -386,10 +367,7 @@ export function App() {
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch('/api/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = localAnalyze({
             code: activeFile.content,
             language: activeFile.language,
             filename: activeFile.filename,
@@ -399,10 +377,9 @@ export function App() {
               .filter((file) => file.filename !== activeFile.filename)
               .slice(0, 12)
               .map((file) => ({ ...file, content: file.content.slice(0, 20_000) })),
-          }),
         });
-        if (res.ok) {
-          setAstAnalysis((await res.json()) as CodeAnalysis);
+        if (result.ok) {
+          setAstAnalysis(result.data as CodeAnalysis);
         }
       } catch {
         // ignore
@@ -454,22 +431,17 @@ export function App() {
               content: entry.chatResponse?.content ?? entry.response?.rawCode ?? '',
             },
           ]);
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: text,
-            history,
-            provider: providerConfig.provider,
-            model: providerConfig.model,
-            apiKey: providerConfig.apiKey || undefined,
-            baseUrl: providerConfig.baseUrl || undefined,
-          }),
+        const result = await localChat({
+          prompt: text,
+          history,
+          provider: providerConfig.provider,
+          model: providerConfig.model,
+          apiKey: providerConfig.apiKey || undefined,
+          baseUrl: providerConfig.baseUrl || undefined,
         });
-        const data = await readJsonResponse(res);
-        if (!res.ok) throw new Error(String(data.error || `Request failed (${res.status})`));
+        if (!result.ok) throw new Error(result.error);
 
-        const chatResponse = data as unknown as ChatResponse;
+        const chatResponse = result.data as ChatResponse;
         setStream((prev) => prev.map((item) =>
           item.id === entryId ? { ...item, chatResponse } : item
         ));
@@ -487,32 +459,25 @@ export function App() {
         ]);
       const shouldIncludeCode = useActiveContext || codeMode !== 'generate';
 
-      const res = await fetch('/api/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: text,
-          mode: codeMode,
-          strictness,
-          communicationStyle,
-          language,
-          activeCode: shouldIncludeCode ? activeFile?.content : undefined,
-          activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
-          projectFiles: shouldIncludeCode ? files : undefined,
-          history,
-          provider: providerConfig.provider,
-          model: providerConfig.model,
-          apiKey: providerConfig.apiKey || undefined,
-          baseUrl: providerConfig.baseUrl || undefined,
-        }),
+      const result = await localGenerate({
+        prompt: text,
+        mode: codeMode,
+        strictness,
+        communicationStyle,
+        language,
+        activeCode: shouldIncludeCode ? activeFile?.content : undefined,
+        activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
+        projectFiles: shouldIncludeCode ? files : undefined,
+        history,
+        provider: providerConfig.provider,
+        model: providerConfig.model,
+        apiKey: providerConfig.apiKey || undefined,
+        baseUrl: providerConfig.baseUrl || undefined,
       });
 
-      const data = await readJsonResponse(res);
-      if (!res.ok) {
-        throw new Error(String(data.error || `Request failed (${res.status})`));
-      }
+      if (!result.ok) throw new Error(result.error);
 
-      const response = data as unknown as GenerateResponse;
+      const response = result.data as GenerateResponse;
       setStream((prev) =>
         prev.map((item) => (item.id === entryId ? { ...item, response } : item))
       );
@@ -600,15 +565,11 @@ export function App() {
     setGithubImporting(true);
     setGithubError('');
     try {
-      const res = await fetch('/api/import-github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: githubUrl.trim() }),
-      });
-      const data = await readJsonResponse(res);
-      if (!res.ok) throw new Error(String(data.error || 'Import failed'));
-      if (Array.isArray(data.files) && data.files.length > 0) {
-        setFiles(data.files as GeneratedFile[]);
+      const result = await localImportGitHub({ url: githubUrl.trim() });
+      if (!result.ok) throw new Error(result.error);
+      const imported = result.data as { files?: GeneratedFile[] };
+      if (Array.isArray(imported.files) && imported.files.length > 0) {
+        setFiles(imported.files);
         setActiveFileIdx(0);
         setUseActiveContext(true);
         setGithubModalOpen(false);

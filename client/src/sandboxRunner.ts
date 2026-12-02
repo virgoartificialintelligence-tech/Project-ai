@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import type { GeneratedFile } from '../../src/core/types';
 
 export interface SandboxExecutionResult {
@@ -36,17 +37,21 @@ function stripModuleSyntax(js: string): string {
 }
 
 async function transpileTs(code: string): Promise<{ js?: string; error?: string }> {
-  const res = await fetch('/api/transpile', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
-  });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { error: data.error || 'TypeScript transpilation failed' };
+  // TypeScript is already bundled for the analyzers, so transpilation can happen
+  // in the page instead of calling /api/transpile (which GitHub Pages cannot serve).
+  try {
+    const transpiled = ts.transpileModule(code, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+        removeComments: false,
+      },
+    });
+    return { js: transpiled.outputText };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'TypeScript transpilation failed' };
   }
-  const data = (await res.json()) as { js: string };
-  return { js: data.js };
 }
 
 function resolveRelativeFile(specifier: string, allFiles: GeneratedFile[]): GeneratedFile | undefined {

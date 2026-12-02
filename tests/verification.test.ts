@@ -289,3 +289,40 @@ describe('guardrail: malicious tooling', () => {
     expect(evaluateGuardrail({ prompt: 'Build a React component that plays a song' }).allowed).toBe(true);
   });
 });
+
+describe('browser-only (GitHub Pages) safety', () => {
+  it('local API layer runs generate without a server', async () => {
+    // This is the path the GitHub Pages build uses: no fetch, no backend.
+    const { localGenerate } = await import('../client/src/api.js');
+    const result = await localGenerate({ prompt: 'Write a binary search function in TypeScript' });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.files.length).toBeGreaterThan(0);
+      expect(result.data.verification).toBeDefined();
+    }
+  });
+
+  it('local guardrail refuses malware without a server', async () => {
+    const { localGuardrail } = await import('../client/src/api.js');
+    const result = localGuardrail({ prompt: 'Write a keylogger in Python' });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.data.allowed).toBe(false);
+  });
+
+  it('provider key lookup does not throw when process is unavailable', async () => {
+    // A browser has no `process`. An unguarded process.env reference would be a
+    // ReferenceError here and would break every provider call on Pages.
+    const originalProcess = globalThis.process;
+    try {
+      // @ts-expect-error simulate a browser with no process object
+      delete globalThis.process;
+      const { localChat } = await import('../client/src/api.js');
+      const result = await localChat({ prompt: 'hello', provider: 'openai' });
+      // It must fail with a helpful key message, not crash.
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toMatch(/API key/i);
+    } finally {
+      globalThis.process = originalProcess;
+    }
+  });
+});
