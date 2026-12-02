@@ -66,7 +66,7 @@ export function formatRefusalAsCode(reason: string, language: string): string {
   return [
     `${prefix} ERR_CODE_ONLY_POLICY: Request rejected by CodeOnly Guardrail.`,
     `${prefix} REASON: ${reason}`,
-    `${prefix} HINT: Provide a coding, review, security, performance, architecture, debugging, SQL, DevOps, or testing prompt.`,
+    `${prefix} HINT: Use Chat mode for general questions, or provide a coding, review, security, performance, architecture, debugging, SQL, DevOps, or testing prompt.`,
   ].join('\n');
 }
 

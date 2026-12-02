@@ -46,6 +46,16 @@ export interface GenerateRequest {
   baseUrl?: string;
 }
 
+/** General-purpose conversation is deliberately separate from code generation. */
+export interface ChatRequest {
+  prompt: string;
+  history?: ConversationTurn[];
+  provider?: ProviderType;
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+}
+
 export type GuardrailCategory =
   | 'algorithm'
   | 'web_ui'
@@ -116,4 +126,12 @@ export interface GenerateResponse {
     linesGenerated: number;
     proseStrippedLines: number;
   };
+}
+
+/** Plain assistant text; it never creates or mutates workspace files. */
+export interface ChatResponse {
+  content: string;
+  provider: ProviderType;
+  model: string;
+  durationMs: number;
 }

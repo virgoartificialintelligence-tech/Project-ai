@@ -1,7 +1,7 @@
 {
   "name": "codeonly-ai",
   "version": "1.0.0",
-  "description": "CodeOnly AI — A strict coding-only AI assistant, guardrail engine, web IDE, and CLI.",
+  "description": "Project AI — A general-purpose chat assistant with a guarded coding workspace, API, and CLI.",
   "type": "module",
   "scripts": {
     "dev": "tsx server/index.ts",

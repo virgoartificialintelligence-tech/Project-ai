@@ -26,6 +26,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { CodeAnalysis } from '../../src/core/analyzer';
 import type {
+  ChatResponse,
   CommunicationStyle,
   GeneratedFile,
   GenerateResponse,
@@ -34,15 +35,20 @@ import type {
   StrictnessMode,
   TaskMode,
 } from '../../src/core/types';
+import { AssistantMessage } from './components/AssistantMessage';
 import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
 import { type ProviderConfig, SettingsModal } from './components/SettingsModal';
 import { runInBrowserSandbox, type SandboxExecutionResult } from './sandboxRunner';
 import { downloadProjectZip } from './zipExport';
 
+type ComposerMode = 'chat' | TaskMode;
+
 interface StreamEntry {
   id: string;
   prompt: string;
+  kind?: 'chat' | 'code';
+  chatResponse?: ChatResponse;
   response?: GenerateResponse;
   error?: string;
   timestamp: string;
@@ -82,13 +88,15 @@ function findValue(list, target) {
 
 console.log(findValue(items, 20));`;
 
-const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: TaskMode }> = [
+const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: ComposerMode }> = [
+  { label: 'Explain a concept', prompt: 'Explain how solar panels work in simple terms', mode: 'chat' },
   { label: 'Build an API', prompt: 'Create an Express REST API for books', mode: 'generate' },
   { label: 'Fix a bug', prompt: 'Find and fix the bug in the active file', mode: 'fix' },
   { label: 'Write tests', prompt: 'Write unit tests for the active file', mode: 'tests' },
 ];
 
-const MODE_OPTIONS: Array<{ id: TaskMode; label: string }> = [
+const MODE_OPTIONS: Array<{ id: ComposerMode; label: string }> = [
+  { id: 'chat', label: 'Chat' },
   { id: 'generate', label: 'Generate' },
   { id: 'fix', label: 'Fix' },
   { id: 'refactor', label: 'Refactor' },
@@ -128,14 +136,14 @@ const DEFAULT_WELCOME_FILES: GeneratedFile[] = [
     filename: 'welcome.ts',
     language: 'typescript',
     content: [
-      '// CODEONLY // AI — STRICT SOFTWARE ENGINEERING ENGINE',
-      '// Non-coding queries (chat, trivia, prose) are strictly rejected.',
+      '// Project AI — a general assistant with a dedicated coding workspace.',
+      '// General chat stays in the conversation; generated software appears here.',
       '',
-      'export function status(): { mode: string; proseAllowed: boolean } {',
-      '  return { mode: "STRICT_CODE_ONLY", proseAllowed: false };',
+      'export function projectStatus(): { chat: boolean; codeWorkspace: boolean } {',
+      '  return { chat: true, codeWorkspace: true };',
       '}',
       '',
-      'console.log(status());',
+      'console.log(projectStatus());',
     ].join('\n'),
   },
 ];
@@ -164,7 +172,7 @@ function loadSavedSession(): {
   files: GeneratedFile[];
   activeFileIdx: number;
   stream: StreamEntry[];
-  mode: TaskMode;
+  mode: ComposerMode;
   strictness: StrictnessMode;
   communicationStyle: CommunicationStyle;
 } | null {
@@ -198,10 +206,12 @@ function loadSavedProviderConfig(): ProviderConfig {
 
 export function App() {
   const savedSession = useRef(loadSavedSession()).current;
+  const savedMode = savedSession?.mode ?? 'chat';
+  const savedTaskMode: TaskMode = savedMode === 'chat' ? 'generate' : savedMode;
   const [prompt, setPrompt] = useState('');
-  const [mode, setMode] = useState<TaskMode>(savedSession?.mode ?? 'generate');
+  const [mode, setMode] = useState<ComposerMode>(savedMode);
   const [strictness, setStrictness] = useState<StrictnessMode>(
-    REPORT_TASK_MODES.includes(savedSession?.mode ?? 'generate') ? 'pure' : savedSession?.strictness ?? 'pure'
+    REPORT_TASK_MODES.includes(savedTaskMode) ? 'pure' : savedSession?.strictness ?? 'pure'
   );
   const [communicationStyle, setCommunicationStyle] = useState<CommunicationStyle>(
     savedSession?.communicationStyle ?? 'pair'
@@ -272,6 +282,8 @@ export function App() {
   }, [stream]);
 
   const activeFile = files[activeFileIdx] ?? files[0];
+  const isChatMode = mode === 'chat';
+  const isReportMode = mode !== 'chat' && REPORT_TASK_MODES.includes(mode);
 
   const speakText = (text: string, id: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -324,7 +336,7 @@ export function App() {
   // Live Guardrail pre-check as user types
   useEffect(() => {
     const trimmed = prompt.trim();
-    if (!trimmed) {
+    if (!trimmed || mode === 'chat') {
       setLiveGuardrail(null);
       return;
     }
@@ -378,8 +390,12 @@ export function App() {
     return () => clearTimeout(timer);
   }, [activeFile?.content, activeFile?.language, activeFile?.filename, files]);
 
-  const handleModeChange = (nextMode: TaskMode) => {
+  const handleModeChange = (nextMode: ComposerMode) => {
     setMode(nextMode);
+    if (nextMode === 'chat') {
+      setLiveGuardrail(null);
+      return;
+    }
     if (nextMode !== 'generate') {
       setUseActiveContext(true);
     }
@@ -388,7 +404,7 @@ export function App() {
     }
   };
 
-  const submitPrompt = async (overridePrompt?: string, overrideMode?: TaskMode) => {
+  const submitPrompt = async (overridePrompt?: string, overrideMode?: ComposerMode) => {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || loading) return;
 
@@ -398,25 +414,64 @@ export function App() {
 
     if (!overridePrompt) setPrompt('');
     setLoading(true);
-    setStream((prev) => [...prev, { id: entryId, prompt: text, timestamp: time }]);
+    setStream((prev) => [...prev, {
+      id: entryId,
+      prompt: text,
+      kind: effectiveMode === 'chat' ? 'chat' : 'code',
+      timestamp: time,
+    }]);
 
     try {
-      const history = stream
-        .filter((e) => e.response?.allowed)
-        .slice(-4)
-        .flatMap((e) => [
-          { role: 'user' as const, content: e.prompt },
-          { role: 'assistant' as const, content: e.response!.rawCode },
-        ]);
+      if (effectiveMode === 'chat') {
+        const history = stream
+          .filter((entry) => entry.chatResponse || entry.response?.allowed)
+          .slice(-6)
+          .flatMap((entry) => [
+            { role: 'user' as const, content: entry.prompt },
+            {
+              role: 'assistant' as const,
+              content: entry.chatResponse?.content ?? entry.response?.rawCode ?? '',
+            },
+          ]);
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: text,
+            history,
+            provider: providerConfig.provider,
+            model: providerConfig.model,
+            apiKey: providerConfig.apiKey || undefined,
+            baseUrl: providerConfig.baseUrl || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
 
-      const shouldIncludeCode = useActiveContext || effectiveMode !== 'generate';
+        const chatResponse = data as ChatResponse;
+        setStream((prev) => prev.map((item) =>
+          item.id === entryId ? { ...item, chatResponse } : item
+        ));
+        if (autoSpeak) speakText(chatResponse.content, entryId);
+        return;
+      }
+
+      const codeMode = effectiveMode;
+      const history = stream
+        .filter((entry) => entry.response?.allowed)
+        .slice(-4)
+        .flatMap((entry) => [
+          { role: 'user' as const, content: entry.prompt },
+          { role: 'assistant' as const, content: entry.response!.rawCode },
+        ]);
+      const shouldIncludeCode = useActiveContext || codeMode !== 'generate';
 
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: text,
-          mode: effectiveMode,
+          mode: codeMode,
           strictness,
           communicationStyle,
           language,
@@ -569,8 +624,8 @@ export function App() {
             <Code2 className="h-4 w-4 text-emerald-400" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">CodeOnly</h1>
-            <p className="hidden text-[11px] text-zinc-500 sm:block">A focused coding assistant</p>
+            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">Project AI</h1>
+            <p className="hidden text-[11px] text-zinc-500 sm:block">General chat and coding workspace</p>
           </div>
         </div>
 
@@ -620,7 +675,9 @@ export function App() {
           <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/70 px-4 py-3 sm:px-5">
             <div>
               <h2 className="text-sm font-medium text-zinc-100">Chat</h2>
-              <p className="mt-0.5 text-[11px] text-zinc-500">Describe what you want to build</p>
+              <p className="mt-0.5 text-[11px] text-zinc-500">
+                {isChatMode ? 'Ask about anything, or switch to a code task' : 'Describe what you want to build'}
+              </p>
             </div>
             {stream.length > 0 && (
               <button
@@ -643,11 +700,18 @@ export function App() {
                   <Sparkles className="h-5 w-5" />
                 </div>
                 <h3 className="text-xl font-semibold tracking-tight text-zinc-100">
-                  What would you like to build?
+                  {isChatMode ? 'What can I help with?' : 'What would you like to build?'}
                 </h3>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-400">
-                  Describe a feature, share a bug, or ask for tests. Your code will appear in the workspace.
+                  {isChatMode
+                    ? 'Ask general questions, explore ideas, or get a clear explanation. Switch to a code task whenever you want generated files in the workspace.'
+                    : 'Describe a feature, share a bug, or ask for tests. Generated code will appear in the workspace.'}
                 </p>
+                {isChatMode && providerConfig.provider === 'local' && (
+                  <p className="mt-3 max-w-sm rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-200/80">
+                    General chat needs a configured model. Open Settings and choose OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible provider; the built-in engine is code-only.
+                  </p>
+                )}
                 <div className="mt-6 flex flex-wrap gap-2">
                   {QUICK_PROMPTS.map((quickPrompt) => (
                     <button
@@ -669,6 +733,8 @@ export function App() {
               <div className="space-y-6">
                 {stream.map((entry) => {
                   const response = entry.response;
+                  const chatResponse = entry.chatResponse;
+                  const isChatEntry = entry.kind === 'chat' || Boolean(chatResponse);
                   return (
                     <article key={entry.id} className="space-y-3">
                       <div className="flex justify-end">
@@ -682,17 +748,38 @@ export function App() {
 
                       <div className="flex items-start gap-2.5">
                         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10">
-                          <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+                          {isChatEntry
+                            ? <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                            : <Code2 className="h-3.5 w-3.5 text-emerald-400" />}
                         </div>
                         <div className="min-w-0 flex-1 space-y-3 pt-1">
-                          {!response && !entry.error && (
-                            <p className="animate-pulse text-sm text-zinc-400">Working on it…</p>
+                          {!response && !chatResponse && !entry.error && (
+                            <p className="animate-pulse text-sm text-zinc-400">Thinking…</p>
                           )}
 
                           {entry.error && (
                             <div className="flex items-start gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 px-3 py-2.5 text-sm text-rose-300">
                               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                               <span>{entry.error}</span>
+                            </div>
+                          )}
+
+                          {chatResponse && (
+                            <div className="space-y-3">
+                              <AssistantMessage content={chatResponse.content} />
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-900 pt-2">
+                                <span className="text-[10px] text-zinc-600">
+                                  {chatResponse.provider === 'openai-compatible' ? 'Custom API' : chatResponse.provider} · {chatResponse.model}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => speakText(chatResponse.content, entry.id)}
+                                  className="inline-flex items-center gap-1.5 text-xs text-zinc-500 transition hover:text-zinc-200"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                  {speakingId === entry.id ? 'Stop reading' : 'Read response'}
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -794,8 +881,8 @@ export function App() {
                     submitPrompt();
                   }
                 }}
-                aria-label="Your coding request"
-                placeholder="Ask for code, a fix, or tests…"
+                aria-label={isChatMode ? 'Message your assistant' : 'Your coding request'}
+                placeholder={isChatMode ? 'Ask anything…' : 'Ask for code, a fix, or tests…'}
                 className="max-h-36 min-h-[64px] w-full resize-y bg-transparent px-2 py-1 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
@@ -805,7 +892,7 @@ export function App() {
                   <select
                     id="task-mode"
                     value={mode}
-                    onChange={(event) => handleModeChange(event.target.value as TaskMode)}
+                    onChange={(event) => handleModeChange(event.target.value as ComposerMode)}
                     className="h-8 max-w-36 rounded-lg border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-300 outline-none transition focus:border-emerald-500"
                   >
                     {MODE_OPTIONS.map((option) => (
@@ -813,19 +900,21 @@ export function App() {
                     ))}
                   </select>
 
-                  <label
-                    title={mode === 'generate' ? (activeFile ? `Include ${activeFile.filename} as context` : 'Include active file as context') : 'The active file is included for this task'}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-80"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={useActiveContext || mode !== 'generate'}
-                      disabled={mode !== 'generate'}
-                      onChange={(event) => setUseActiveContext(event.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-                    />
-                    <span>Use file</span>
-                  </label>
+                  {!isChatMode && (
+                    <label
+                      title={mode === 'generate' ? (activeFile ? `Include ${activeFile.filename} as context` : 'Include active file as context') : 'The active file is included for this task'}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-80"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={useActiveContext || mode !== 'generate'}
+                        disabled={mode !== 'generate'}
+                        onChange={(event) => setUseActiveContext(event.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
+                      />
+                      <span>Use file</span>
+                    </label>
+                  )}
                 </div>
 
                 <div className="ml-auto flex items-center gap-1.5">
@@ -837,42 +926,46 @@ export function App() {
                     <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl">
                       <p className="mb-3 text-xs font-medium text-zinc-200">Response options</p>
                       <div className="space-y-3">
-                        <label className="block space-y-1.5 text-xs text-zinc-400">
-                          <span>Language</span>
-                          <select
-                            value={language}
-                            onChange={(event) => setLanguage(event.target.value)}
-                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
-                          >
-                            {LANGUAGES.map((item) => (
-                              <option key={item} value={item}>{item === 'auto' ? 'Auto-detect' : item}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block space-y-1.5 text-xs text-zinc-400">
-                          <span>{REPORT_TASK_MODES.includes(mode) ? 'Output format (report mode)' : 'Output format'}</span>
-                          <select
-                            value={strictness}
-                            disabled={REPORT_TASK_MODES.includes(mode)}
-                            onChange={(event) => setStrictness(event.target.value as StrictnessMode)}
-                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none transition focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            {STRICTNESS_OPTIONS.map((option) => (
-                              <option key={option.id} value={option.id}>{option.label}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block space-y-1.5 text-xs text-zinc-400">
-                          <span>Response style</span>
-                          <select
-                            value={communicationStyle}
-                            onChange={(event) => setCommunicationStyle(event.target.value as CommunicationStyle)}
-                            className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
-                          >
-                            <option value="pair">Pair chat</option>
-                            <option value="strict">Strict code</option>
-                          </select>
-                        </label>
+                        {!isChatMode && (
+                          <>
+                            <label className="block space-y-1.5 text-xs text-zinc-400">
+                              <span>Language</span>
+                              <select
+                                value={language}
+                                onChange={(event) => setLanguage(event.target.value)}
+                                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                              >
+                                {LANGUAGES.map((item) => (
+                                  <option key={item} value={item}>{item === 'auto' ? 'Auto-detect' : item}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="block space-y-1.5 text-xs text-zinc-400">
+                              <span>{isReportMode ? 'Output format (report mode)' : 'Output format'}</span>
+                              <select
+                                value={strictness}
+                                disabled={isReportMode}
+                                onChange={(event) => setStrictness(event.target.value as StrictnessMode)}
+                                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none transition focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                              >
+                                {STRICTNESS_OPTIONS.map((option) => (
+                                  <option key={option.id} value={option.id}>{option.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="block space-y-1.5 text-xs text-zinc-400">
+                              <span>Response style</span>
+                              <select
+                                value={communicationStyle}
+                                onChange={(event) => setCommunicationStyle(event.target.value as CommunicationStyle)}
+                                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                              >
+                                <option value="pair">Pair chat</option>
+                                <option value="strict">Strict code</option>
+                              </select>
+                            </label>
+                          </>
+                        )}
                         <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
                           <input
                             type="checkbox"
@@ -883,7 +976,7 @@ export function App() {
                             }}
                             className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
                           />
-                          Read summaries aloud
+                          Read responses aloud
                         </label>
                       </div>
                     </div>
@@ -915,7 +1008,7 @@ export function App() {
                 </div>
               </div>
             </div>
-            {liveGuardrail && prompt.trim() && !liveGuardrail.allowed && (
+            {mode !== 'chat' && liveGuardrail && prompt.trim() && !liveGuardrail.allowed && (
               <p className="mt-2 px-1 text-[11px] text-amber-300/80">
                 This may be outside the coding scope. Try asking about software or code.
               </p>

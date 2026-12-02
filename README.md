@@ -1,46 +1,50 @@
-# CodeOnly AI (`Project-ai`)
+# Project AI (`Project-ai`)
 
-A strict **coding-only AI** web IDE, API, and CLI engine that accepts software-engineering tasks and returns code, patches, or structured engineering reports.
+A general-purpose AI chat assistant alongside a guarded software-engineering workspace, web IDE, API, and CLI. Chat answers ordinary questions in the conversation; coding tasks continue to use the existing code-generation, analysis, and file-workspace pipeline.
 
-## Key Features
+## Features
 
-- **Strict Coding Guardrail (`src/core/guardrail.ts`)**: Evaluates incoming prompts for software engineering intent, programming languages, debugging traces, SQL, DevOps, or code context. Rejects non-coding queries (trivia, creative prose, casual chat) and prompt-injection bypasses fail-closed.
-- **Zero-Prose Enforcer (`src/core/enforcer.ts`)**: Strips conversational filler from LLM responses, parses multi-file fenced code blocks (`// file: ...`), and supports three output modes:
-  - `pure` — Code without conversational prose.
-  - `comments` — Code with technical notes strictly inside valid inline comments.
-  - `diff` — Unified diff patch against the active editor code.
-  - Specialist analysis modes return JSON reports instead of code or diffs.
-- **Built-in Local Engine + BYOK LLM Providers (`src/core/providers.ts`)**:
-  - Works out of the box with zero API keys via `codeonly-local-v1` (supports algorithm/API/UI/SQL/Docker synthesis, bug-fixing, refactoring, test generation, and static analysis).
-  - Local specialist modes (`review`, `security`, `performance`, `architecture`) provide code findings and a project dependency/cycle map. Reports are heuristic; they do not replace tests, profiling, or a security audit.
-  - Supports **OpenAI**, **Anthropic**, **Google Gemini**, **Ollama (local)**, and **OpenAI-compatible** endpoints.
-- **Web IDE & Browser Sandbox (`client/`)**:
-  - Multi-file syntax-highlighted code studio (`Pure Code` / `Code + Comments` / `Diff`).
-  - Safe in-browser **Web Worker** execution for JavaScript/TypeScript and sandboxed `<iframe>` live preview for HTML/CSS/JS.
-- **CLI Tool (`src/cli.ts`)**: One-shot or interactive terminal REPL.
+- **General assistant chat (`/api/chat`)**: Handles everyday questions, explanations, brainstorming, writing, planning, and software topics. Chat responses stay in the conversation and never overwrite workspace files.
+- **Multiple model providers**: OpenAI, Anthropic, Google Gemini, Ollama, and OpenAI-compatible endpoints can power both chat and coding workflows. Configure a provider, model, API key, or base URL in Settings.
+  - The **Built-in Local Engine** is a zero-setup coding synthesizer and static fixer. It does not provide general-purpose chat.
+  - Ollama can run without a cloud key; choose a general-purpose model for chat if the configured model is code-specialized.
+- **Guarded coding workflow (`/api/generate`)**: Preserves code generation, debugging, refactoring, tests, explanations, and specialist reports. Coding requests still pass through the code-intent guardrail and code-only output enforcer.
+- **Static analysis**: Review, security, performance, and architecture reports include evidence from supplied code. These reports are heuristic; they do not replace tests, profiling, or a professional security audit.
+- **Web IDE & browser sandbox (`client/`)**:
+  - Multi-file syntax-highlighted code workspace with `Pure Code`, `Code + Comments`, and `Diff` output modes.
+  - Safe in-browser Web Worker execution for JavaScript/TypeScript and sandboxed `<iframe>` preview for HTML/CSS/JS.
+- **CLI (`src/cli.ts`)**: Code-focused one-shot and interactive terminal interface.
 
 ## Usage
 
-### Web IDE & API Server
+### Web app and API server
+
 ```bash
 npm install
 npm run dev
 ```
-Open the live preview (default port `5173`).
+
+Open the live preview (default port `5173`). Use **Chat** for general questions or select a code task to send work through the coding pipeline. Chat requires a configured chat-capable model; the built-in local engine remains available for coding without an API key.
+
+### Configure a provider
+
+Open **Settings** and select OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible endpoint. Enter an API key when required. Provider settings are stored in the browser; API keys are sent to the server only with the request. For Ollama, configure a server URL reachable from the app server and select a model appropriate to the task.
 
 ### CLI
+
 ```bash
-# One-shot generation (prints pure code to stdout)
+# One-shot code generation (prints pure code to stdout)
 npm run cli -- "Write a binary search function in Python"
 
-# Non-coding query (exits non-zero with ERR_CODE_ONLY_POLICY)
+# The CLI remains code-only and rejects general chat prompts
 npm run cli -- "Tell me a joke"
 
-# Interactive REPL
+# Interactive code-focused REPL
 npm run cli
 ```
 
-### Tests & Typecheck
+### Tests, typecheck, and build
+
 ```bash
 npm run typecheck
 npm test

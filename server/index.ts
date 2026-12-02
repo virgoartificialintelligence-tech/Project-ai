@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { importFromGitHub } from '../src/core/githubImport.js';
-import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runCodeOnlyAI } from '../src/core/index.js';
+import { analyzeCode, DEFAULT_MODELS, evaluateGuardrail, runChatAssistant, runCodeOnlyAI } from '../src/core/index.js';
 import { checkRateLimit, getClientIp } from '../src/core/rateGuard.js';
-import type { GenerateRequest } from '../src/core/types.js';
+import type { ChatRequest, GenerateRequest } from '../src/core/types.js';
 
 const PORT = Number(process.env.PORT || 5173);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -19,8 +19,8 @@ async function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      engine: 'CodeOnly AI',
-      strictCodeOnly: true,
+      engine: 'Project AI',
+      capabilities: ['general-chat', 'guarded-code-generation', 'code-analysis'],
       providers: Object.keys(DEFAULT_MODELS),
       defaultModels: DEFAULT_MODELS,
       envKeysConfigured: {
@@ -89,6 +89,27 @@ async function createApp() {
     }
   });
 
+  app.post('/api/chat', async (req, res) => {
+    const rl = checkRateLimit(`chat:${getClientIp(req)}`, 60, 60_000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.resetInSec}s.` });
+    }
+    try {
+      const body = req.body as ChatRequest;
+      if (!body || typeof body.prompt !== 'string') {
+        return res.status(400).json({ error: 'Invalid payload: prompt string is required.' });
+      }
+      if (body.prompt.length > 24_000) {
+        return res.status(413).json({ error: 'Message exceeds 24KB limit.' });
+      }
+      const result = await runChatAssistant(body);
+      return res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unexpected server error';
+      return res.status(502).json({ error: message });
+    }
+  });
+
   app.post('/api/transpile', (req, res) => {
     try {
       const code = String(req.body?.code ?? '');
@@ -138,6 +159,6 @@ async function createApp() {
 
 createApp().then((app) => {
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[CodeOnly AI] Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`[Project AI] Server listening on http://0.0.0.0:${PORT}`);
   });
 });

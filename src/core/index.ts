@@ -1,6 +1,7 @@
 import { analyzeCode } from './analyzer.js';
 import { astAutoFix } from './astTransformer.js';
 import { buildCommunicationPayload } from './communication.js';
+import { runChatAssistant } from './chat.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
@@ -25,6 +26,7 @@ export {
   synthesizeRealtimeCommsCode,
 } from './communication.js';
 export { evaluateGuardrail } from './guardrail.js';
+export { runChatAssistant } from './chat.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
 export { DEFAULT_MODELS } from './providers.js';
