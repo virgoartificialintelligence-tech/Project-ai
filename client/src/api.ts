@@ -11,7 +11,12 @@
  * only way to run without a backend, and the UI warns about it.
  */
 import type { PipelineStage } from '../../src/core/index.js';
-import type { ChatResponse, GenerateResponse, GuardrailResult } from '../../src/core/types.js';
+import type {
+  ChatResponse,
+  GenerateResponse,
+  GuardrailResult,
+  ReferenceRepositoryAnalysis,
+} from '../../src/core/types.js';
 
 /**
  * The heavy engines (and the TypeScript compiler they depend on, ~3.6 MB) are
@@ -24,6 +29,7 @@ const loadChat = () => import('../../src/core/chat.js');
 const loadGuardrail = () => import('../../src/core/guardrail.js');
 const loadAnalyzer = () => import('../../src/core/analyzer.js');
 const loadGitHubImport = () => import('../../src/core/githubImport.js');
+const loadReferenceRepo = () => import('../../src/core/referenceRepo.js');
 const loadErrors = () => import('../../src/core/errors.js');
 const loadEvolution = () => import('../../src/core/evolution.js');
 const loadValidation = () => import('../../src/core/validation.js');
@@ -131,6 +137,27 @@ export async function localImportGitHub(payload: { url?: string }) {
     const { importFromGitHub } = await loadGitHubImport();
     const result = await importFromGitHub(url);
     return { ok: true as const, data: result };
+  } catch (error) {
+    return toError(error);
+  }
+}
+
+/** Inspect a public repository and return transferable concepts, not its code. */
+export async function localAnalyzeReferenceRepo(payload: {
+  url?: string;
+  task?: string;
+}): Promise<Result<ReferenceRepositoryAnalysis>> {
+  try {
+    const url = String(payload.url ?? '').trim();
+    if (!url) throw new Error('Invalid payload: url string is required.');
+    const { analyzeReferenceRepository, normalizeReferenceAnalysis } = await loadReferenceRepo();
+    const result = await analyzeReferenceRepository({
+      url,
+      task: typeof payload.task === 'string' ? payload.task : undefined,
+    });
+    const normalized = normalizeReferenceAnalysis(result);
+    if (!normalized) throw new Error('Reference repository analysis returned no result.');
+    return { ok: true, data: normalized };
   } catch (error) {
     return toError(error);
   }
