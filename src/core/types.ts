@@ -1,6 +1,17 @@
 import type { CodeAnalysis } from './analyzer.js';
 
-export type TaskMode = 'generate' | 'fix' | 'refactor' | 'tests' | 'explain' | 'audit' | 'comms';
+export type TaskMode =
+  | 'generate'
+  | 'fix'
+  | 'refactor'
+  | 'tests'
+  | 'explain'
+  | 'audit'
+  | 'review'
+  | 'security'
+  | 'performance'
+  | 'architecture'
+  | 'comms';
 
 export type StrictnessMode = 'pure' | 'comments' | 'diff';
 
@@ -45,6 +56,9 @@ export type GuardrailCategory =
   | 'refactoring'
   | 'testing'
   | 'security_audit'
+  | 'code_review'
+  | 'performance'
+  | 'architecture'
   | 'code_explanation'
   | 'dev_comms'
   | 'follow_up_coding'

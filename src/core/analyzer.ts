@@ -60,6 +60,39 @@ function estimateComplexity(node: ts.Node): number {
   return complexity;
 }
 
+function isLoopNode(node: ts.Node): boolean {
+  return ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node);
+}
+
+function containsNestedLoop(node: ts.Node): boolean {
+  let found = false;
+  const visit = (child: ts.Node) => {
+    if (isLoopNode(child)) {
+      found = true;
+      return;
+    }
+    if (ts.isFunctionLike(child)) return;
+    ts.forEachChild(child, visit);
+  };
+  ts.forEachChild(node, visit);
+  return found;
+}
+
+function enclosingLoop(node: ts.Node): ts.Node | null {
+  let parent = node.parent;
+  while (parent && !ts.isFunctionLike(parent)) {
+    if (isLoopNode(parent)) return parent;
+    parent = parent.parent;
+  }
+  return null;
+}
+
+function hasHardcodedSecret(line: string): boolean {
+  return /(?:api[_-]?key|secret|password|token|private[_-]?key)\s*[:=]\s*['\"][^'\"]{12,}['\"]/i.test(line) ||
+    /\bAKIA[0-9A-Z]{16}\b/.test(line) ||
+    /-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----/.test(line);
+}
+
 function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
   const isTsx = language === 'tsx' || language === 'jsx';
   const sourceFile = ts.createSourceFile(
@@ -78,6 +111,27 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
     sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
 
   function visit(node: ts.Node) {
+    if (isLoopNode(node) && containsNestedLoop(node)) {
+      issues.push({
+        id: `nested-loop-${getLine(node.getStart(sourceFile))}`,
+        severity: 'warning',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'nested-loop',
+        message: 'Nested iteration may scale with the product of both input sizes; consider an indexed lookup or precomputation when inputs are large.',
+        fixable: false,
+      });
+    }
+    if (ts.isAwaitExpression(node) && enclosingLoop(node)) {
+      issues.push({
+        id: `await-in-loop-${getLine(node.getStart(sourceFile))}`,
+        severity: 'warning',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'await-in-loop',
+        message: 'Await inside a loop serializes iterations; if work is independent, consider bounded concurrency.',
+        fixable: false,
+      });
+    }
+
     if (ts.isFunctionDeclaration(node) && node.name) {
       symbols.push({
         name: node.name.text,
@@ -207,6 +261,76 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           });
         }
       }
+
+      if (/(?:query|execute|exec|execSync|raw|prepare)$/i.test(exprText) && node.arguments[0]) {
+        const queryArg = node.arguments[0];
+        const queryText = queryArg.getText(sourceFile);
+        const isSql = /\b(select|insert|update|delete|replace)\b/i.test(queryText);
+        const interpolated =
+          (ts.isTemplateExpression(queryArg) && queryArg.templateSpans.length > 0) ||
+          (ts.isBinaryExpression(queryArg) && queryArg.operatorToken.kind === ts.SyntaxKind.PlusToken);
+        if (isSql && interpolated) {
+          issues.push({
+            id: `sql-injection-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'sql-injection',
+            message: 'SQL text appears to be dynamically interpolated at a query sink; use bound parameters instead.',
+            fixable: false,
+          });
+        } else if (
+          !isSql && interpolated &&
+          /(?:child_process\.)?(?:exec|execSync)$/i.test(exprText)
+        ) {
+          issues.push({
+            id: `command-injection-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'command-injection',
+            message: 'A shell command is built from interpolated input; pass validated arguments without shell string interpolation.',
+            fixable: false,
+          });
+        }
+      }
+
+      if (/\.sort$/i.test(exprText) && enclosingLoop(node)) {
+        issues.push({
+          id: `sort-in-loop-${getLine(node.getStart(sourceFile))}`,
+          severity: 'warning',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'sort-in-loop',
+          message: 'Sorting inside a loop repeats O(n log n) work; consider sorting once and reusing the result.',
+          fixable: false,
+        });
+      }
+      if (exprText === 'document.write') {
+        issues.push({
+          id: `document-write-${getLine(node.getStart(sourceFile))}`,
+          severity: 'error',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'no-inner-html',
+          message: '`document.write()` can inject markup into the page; use safe DOM APIs and sanitize untrusted input.',
+          fixable: false,
+        });
+      }
+    } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'Function') {
+      issues.push({
+        id: `eval-constructor-${getLine(node.getStart(sourceFile))}`,
+        severity: 'error',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'no-eval',
+        message: 'The Function constructor evaluates dynamic code and can lead to code injection.',
+        fixable: false,
+      });
+    } else if (ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === 'dangerouslySetInnerHTML') {
+      issues.push({
+        id: `dangerous-html-${getLine(node.getStart(sourceFile))}`,
+        severity: 'error',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'no-inner-html',
+        message: '`dangerouslySetInnerHTML` bypasses React escaping; sanitize untrusted markup before rendering.',
+        fixable: false,
+      });
     } else if (ts.isCatchClause(node) && node.block.statements.length === 0) {
       issues.push({
         id: `empty-catch-${getLine(node.getStart(sourceFile))}`,
@@ -239,7 +363,7 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
 
   // Secret scanning across lines
   lines.forEach((lineText, idx) => {
-    if (/(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{12,}['"]/i.test(lineText)) {
+    if (hasHardcodedSecret(lineText)) {
       issues.push({
         id: `secret-${idx + 1}`,
         severity: 'error',
@@ -276,9 +400,91 @@ function analyzePython(code: string): CodeAnalysis {
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   const symbols: SymbolInfo[] = [];
   const issues: DiagnosticIssue[] = [];
+  const loopIndents: number[] = [];
 
   lines.forEach((line, idx) => {
     const lineNum = idx + 1;
+    const trimmed = line.trim();
+    const indentation = line.match(/^\s*/)?.[0].replace(/\t/g, '    ').length ?? 0;
+    if (trimmed) {
+      while (loopIndents.length > 0 && loopIndents[loopIndents.length - 1] >= indentation) {
+        loopIndents.pop();
+      }
+    }
+    const loopMatch = line.match(/^(\s*)(?:async\s+)?(?:for|while)\b/);
+    if (loopMatch) {
+      if (loopIndents.length > 0) {
+        issues.push({
+          id: `py-nested-loop-${lineNum}`,
+          severity: 'warning',
+          line: lineNum,
+          rule: 'nested-loop',
+          message: 'Nested iteration may scale with the product of both input sizes; consider an indexed lookup or precomputation when inputs are large.',
+          fixable: false,
+        });
+      }
+      loopIndents.push(loopMatch[1].replace(/\t/g, '    ').length);
+    }
+    if (loopIndents.length > 0 && /\bawait\b/.test(line)) {
+      issues.push({
+        id: `py-await-in-loop-${lineNum}`,
+        severity: 'warning',
+        line: lineNum,
+        rule: 'await-in-loop',
+        message: 'Await inside a loop serializes iterations; if work is independent, consider bounded concurrency.',
+        fixable: false,
+      });
+    }
+    if (/\.execute\s*\(\s*f[\"'][^\"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"']*\{/i.test(line)) {
+      issues.push({
+        id: `py-sql-injection-${lineNum}`,
+        severity: 'error',
+        line: lineNum,
+        rule: 'sql-injection',
+        message: 'SQL is built with f-string interpolation at an execute sink; use bound query parameters.',
+        fixable: false,
+      });
+    }
+    if (/\byaml\.load\s*\(/.test(line) && !/SafeLoader|safe_load/.test(line)) {
+      issues.push({
+        id: `py-yaml-load-${lineNum}`,
+        severity: 'error',
+        line: lineNum,
+        rule: 'unsafe-yaml-load',
+        message: 'yaml.load() can construct unsafe objects from untrusted input; prefer yaml.safe_load().',
+        fixable: false,
+      });
+    }
+    if (/\bpickle\.(?:load|loads)\s*\(/.test(line)) {
+      issues.push({
+        id: `py-pickle-load-${lineNum}`,
+        severity: 'error',
+        line: lineNum,
+        rule: 'unsafe-pickle-load',
+        message: 'Unpickling untrusted data can execute code; use a data-only serialization format.',
+        fixable: false,
+      });
+    }
+    if (/\bos\.system\s*\(/.test(line) || /\bsubprocess\.(?:run|Popen|call|check_output)\s*\([^)]*shell\s*=\s*True/.test(line)) {
+      issues.push({
+        id: `py-command-injection-${lineNum}`,
+        severity: 'warning',
+        line: lineNum,
+        rule: 'command-injection',
+        message: 'Shell execution can turn interpolated input into commands; validate inputs and prefer argument arrays with shell=False.',
+        fixable: false,
+      });
+    }
+    if (hasHardcodedSecret(line)) {
+      issues.push({
+        id: `py-secret-${lineNum}`,
+        severity: 'error',
+        line: lineNum,
+        rule: 'no-hardcoded-secrets',
+        message: 'Potential hardcoded credential/API key detected; rotate it and move secrets to a managed environment.',
+        fixable: false,
+      });
+    }
     const defMatch = line.match(/^\s*(?:async\s+)?def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)/);
     if (defMatch) {
       const rawParams = defMatch[2]
@@ -370,6 +576,31 @@ function analyzePython(code: string): CodeAnalysis {
   };
 }
 
+function analyzeSql(code: string): CodeAnalysis {
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const issues: DiagnosticIssue[] = [];
+  lines.forEach((line, index) => {
+    if (/\bselect\s+\*\s+from\b/i.test(line)) {
+      issues.push({
+        id: `sql-select-star-${index + 1}`,
+        severity: 'warning',
+        line: index + 1,
+        rule: 'select-star',
+        message: '`SELECT *` reads every column and can increase I/O or break callers when schemas change; select the fields you need.',
+        fixable: false,
+      });
+    }
+  });
+  return {
+    language: 'sql',
+    lines: lines.length,
+    symbols: [],
+    totalComplexity: 1,
+    maintainabilityGrade: issues.length > 0 ? 'B' : 'A',
+    issues,
+  };
+}
+
 export function analyzeCode(
   code: string,
   language: string,
@@ -409,6 +640,9 @@ export function analyzeCode(
   }
   if (norm === 'python' || norm === 'py') {
     return analyzePython(code);
+  }
+  if (norm === 'sql') {
+    return analyzeSql(code);
   }
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   return {

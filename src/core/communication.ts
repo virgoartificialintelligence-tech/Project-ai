@@ -549,7 +549,15 @@ export function buildCommunicationPayload(params: {
   } else if (mode === 'fix') {
     summaryParts.push(`Applied bug & AST fixes to ${fileNames}.`);
   } else if (mode === 'audit') {
-    summaryParts.push(`Completed security & complexity audit (${fileNames}).`);
+    summaryParts.push(`Completed a static code audit (${fileNames}).`);
+  } else if (mode === 'review') {
+    summaryParts.push(`Completed a senior-level code review (${fileNames}).`);
+  } else if (mode === 'security') {
+    summaryParts.push(`Completed a defensive security review (${fileNames}).`);
+  } else if (mode === 'performance') {
+    summaryParts.push(`Completed a performance analysis (${fileNames}).`);
+  } else if (mode === 'architecture') {
+    summaryParts.push(`Mapped project architecture and dependencies (${fileNames}).`);
   } else if (mode === 'tests') {
     summaryParts.push(`Generated unit test suite in ${fileNames}.`);
   } else {

@@ -1,4 +1,5 @@
 import { analyzeCode } from './analyzer.js';
+import { synthesizeAdvancedSkill, type AdvancedAnalysisMode } from './advancedSkills.js';
 import { synthesizeDevComms, synthesizeRealtimeCommsCode } from './communication.js';
 import { synthesizeCompositionalCode, tryFollowUpIntelligence } from './intelligence.js';
 import type { StrictnessMode, TaskMode } from './types.js';
@@ -16,6 +17,7 @@ interface LocalGenerateParams {
   language: string;
   activeCode?: string;
   activeFilename?: string;
+  projectFiles?: Array<{ filename: string; language: string; content: string }>;
 }
 
 function fixActiveCode(code: string, language: string, strictness: StrictnessMode): string {
@@ -267,7 +269,17 @@ function slugIdentifier(prompt: string): string {
 }
 
 export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngineResult {
-  const { prompt, mode, strictness, language, activeCode, activeFilename } = params;
+  const { prompt, mode, strictness, language, activeCode, activeFilename, projectFiles } = params;
+
+  if (['review', 'security', 'performance', 'architecture'].includes(mode)) {
+    return synthesizeAdvancedSkill({
+      mode: mode as AdvancedAnalysisMode,
+      activeCode,
+      activeFilename,
+      language,
+      projectFiles,
+    });
+  }
 
   if (mode === 'comms') {
     return synthesizeDevComms({
