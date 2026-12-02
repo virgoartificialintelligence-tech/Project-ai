@@ -5,6 +5,7 @@ import {
   accuracyReport,
   deriveRules,
   getOutcomes,
+  getParked,
   recordOutcome,
   renderGuidance,
   type EvolutionRule,
@@ -126,6 +127,34 @@ export async function runCodeOnlyAI(
   const learnedGuidance = renderGuidance(learnedRules);
   const learnedContextBudget = ruleEffect<number | undefined>('tighten_context', 'contextBudget', undefined);
   const learnedPreferTypes = ruleEffect<boolean>('include_types', 'alwaysIncludeTypes', false);
+  const learnedHealRounds = ruleEffect<number | undefined>('fix_heal', 'healRounds', undefined);
+  const learnedMinimalRepair = ruleEffect<boolean>('verify_repair', 'minimalRepair', false);
+  const learnedAvoidRules = learnedRules
+    .filter((rule) => rule.active && rule.category === 'avoid_rules')
+    .map((rule) => String(rule.effect.avoidRule ?? ''))
+    .filter(Boolean);
+
+  // Attribution: only rules whose effect is actually non-default are credited
+  // with shaping this run. That is what makes the before/after judgement honest.
+  const appliedRules = learnedRules
+    .filter((rule) => {
+      if (!rule.active) return false;
+      switch (rule.category) {
+        case 'tighten_context':
+          return learnedContextBudget !== undefined;
+        case 'include_types':
+          return learnedPreferTypes;
+        case 'fix_heal':
+          return learnedHealRounds !== undefined;
+        case 'verify_repair':
+          return learnedMinimalRepair;
+        case 'avoid_rules':
+          return String(rule.effect.avoidRule ?? '') !== '';
+        default:
+          return false;
+      }
+    })
+    .map((rule) => rule.id);
 
   emit({ stage: 'context', message: 'Selecting workspace context', progress: 0.15 });
   emit({
@@ -174,6 +203,8 @@ export async function runCodeOnlyAI(
     originalFiles,
     // Explain mode should describe the input, not silently rewrite it.
     enabled: strictness !== 'diff' && !reportMode && mode !== 'explain' && mode !== 'comms',
+    // Learned: spend a cheap deterministic pass before a paid model call.
+    healRounds: learnedHealRounds,
   });
   emit({ stage: 'healing', message: 'Applying verified deterministic fixes', progress: 0.65 });
   enforced.files = heal.files;
@@ -236,11 +267,8 @@ export async function runCodeOnlyAI(
     projectFiles: enforced.files,
     enabled: repairEnabled,
     // Learned adaptations from the evolution rules.
-    minimalRepair: ruleEffect<boolean>('verify_repair', 'minimalRepair', false),
-    avoidRules: learnedRules
-      .filter((rule) => rule.active && rule.category === 'avoid_rules')
-      .map((rule) => String(rule.effect.avoidRule ?? ''))
-      .filter(Boolean),
+    minimalRepair: learnedMinimalRepair,
+    avoidRules: learnedAvoidRules,
     callModel: async (repairPrompt) =>
       callCodingProvider({
         provider,
@@ -320,6 +348,9 @@ export async function runCodeOnlyAI(
       contextBudget: providerResult.context?.budget ?? 0,
       modelCalls: 1 + repair.repairCalls,
       durationMs: Date.now() - startedAt,
+      // Attribution: which learned rules shaped this run, so its outcome can be
+      // compared against runs where they were not in force.
+      appliedRules,
     });
     const accuracy = accuracyReport(getOutcomes());
     evolution = {
@@ -329,10 +360,21 @@ export async function runCodeOnlyAI(
         description: rule.description,
         evidence: rule.evidence,
         active: rule.active,
+        domain: rule.domain,
+        trial: rule.trial,
       })),
-      applied: learnedRules.filter((rule) => rule.active).map((rule) => rule.id),
+      // What actually changed on *this* run, versus what merely exists.
+      applied: appliedRules,
+      active: learnedRules.filter((rule) => rule.active).map((rule) => rule.id),
       sampleCount: accuracy.total,
-      accuracy: { rate: accuracy.rate, trend: accuracy.trend },
+      accuracy: {
+        rate: accuracy.rate,
+        trend: accuracy.trend,
+        // Measured before/after, only once both sides have runs.
+        adaptedRate: accuracy.adaptedRate,
+        baselineRate: accuracy.baselineRate,
+      },
+      reverted: [...getParked()],
       guidanceApplied: learnedGuidance.length > 0,
     };
   } catch {

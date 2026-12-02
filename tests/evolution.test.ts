@@ -4,6 +4,7 @@ import {
   deriveRules,
   exportLearning,
   getOutcomes,
+  getParked,
   importLearning,
   recordOutcome,
   renderGuidance,
@@ -238,5 +239,120 @@ describe('learning persistence', () => {
     }));
     importLearning({ version: 1, samples: many, sequence: 400 });
     expect(getOutcomes().length).toBeLessThanOrEqual(200);
+  });
+});
+
+/**
+ * The adaptation loop proper: a rule is only trusted if outcomes measured while
+ * it was live beat outcomes measured without it. These tests exist to catch the
+ * failure mode where "self-evolution" is decorative — a rule that is derived,
+ * applied and reported while never being evaluated.
+ */
+describe('adaptation is judged on measured outcomes', () => {
+  beforeEach(() => resetLearning());
+
+  /** Runs where the rule was in force. */
+  const withRule = (id: string, overrides: Partial<OutcomeSample> = {}) =>
+    sample({ appliedRules: [id], ...overrides });
+  /** Runs where it was not. */
+  const withoutRule = (overrides: Partial<OutcomeSample> = {}) =>
+    sample({ appliedRules: [], ...overrides });
+
+  /** A run that still exhibits the type-symbol weakness, so the rule stays derivable. */
+  const weak = (overrides: Partial<OutcomeSample> = {}) => ({
+    converged: false,
+    verification: 'failed',
+    remainingIssues: 2,
+    rejectedRewrites: 1,
+    stuckRules: ['ts-2304'],
+    ...overrides,
+  });
+
+  const find = (rules: ReturnType<typeof deriveRules>, id: string) =>
+    rules.find((rule) => rule.id === id);
+
+  it('puts a new rule on trial without pretending it works', () => {
+    for (let i = 0; i < 6; i += 1) recordOutcome(withoutRule(weak()));
+    const rule = find(deriveRules(), 'prefer-type-files');
+
+    expect(rule?.active).toBe(true);
+    expect(rule?.trial?.verdict).toBe('trial');
+    // No baseline-versus-applied comparison is possible yet, and the system says so.
+    expect(rule?.trial?.delta).toBeNull();
+  });
+
+  it('keeps a rule that measurably beats abstaining', () => {
+    for (let i = 0; i < 6; i += 1) recordOutcome(withRule('prefer-type-files'));
+    for (let i = 0; i < 6; i += 1) recordOutcome(withoutRule(weak()));
+
+    const rule = find(deriveRules(), 'prefer-type-files');
+    expect(rule?.trial?.verdict).toBe('kept');
+    expect(rule?.trial?.delta).toBeGreaterThan(0);
+    expect(rule?.active).toBe(true);
+  });
+
+  it('reverts a rule that makes outcomes worse, and says why', () => {
+    for (let i = 0; i < 6; i += 1) recordOutcome(withoutRule());
+    for (let i = 0; i < 8; i += 1) recordOutcome(withRule('prefer-type-files', weak()));
+
+    const rule = find(deriveRules(), 'prefer-type-files');
+    expect(rule?.active).toBe(false);
+    expect(rule?.trial?.verdict).toBe('reverted');
+    expect(getParked().map((entry) => entry.id)).toContain('prefer-type-files');
+    // The explanation must quote the measurement, not assert an opinion.
+    expect(getParked()[0]?.reason).toMatch(/%/);
+  });
+
+  it('never calls a zero-gain rule a success', () => {
+    // Applied a lot, but exactly as often successful as when it was absent.
+    for (let i = 0; i < 8; i += 1) recordOutcome(withoutRule(weak()));
+    for (let i = 0; i < 14; i += 1) recordOutcome(withRule('prefer-type-files', weak()));
+
+    const rule = find(deriveRules(), 'prefer-type-files');
+    expect(rule?.trial?.verdict).not.toBe('kept');
+    expect(rule?.active).toBe(false);
+  });
+
+  it('revives a suppressed rule when fresh evidence shows it now helps', () => {
+    // Phase 1: it hurt, so it is suppressed.
+    for (let i = 0; i < 6; i += 1) recordOutcome(withoutRule());
+    for (let i = 0; i < 8; i += 1) recordOutcome(withRule('prefer-type-files', weak()));
+    expect(find(deriveRules(), 'prefer-type-files')?.active).toBe(false);
+
+    // Phase 2: the world changed — runs without it now fail and runs with it pass.
+    resetLearning();
+    for (let i = 0; i < 6; i += 1) recordOutcome(withRule('prefer-type-files'));
+    for (let i = 0; i < 8; i += 1) recordOutcome(withoutRule(weak()));
+
+    const rule = find(deriveRules(), 'prefer-type-files');
+    expect(rule?.active).toBe(true);
+    expect(rule?.trial?.verdict).toBe('kept');
+  });
+
+  it('makes the same decision twice on the same history', () => {
+    for (let i = 0; i < 5; i += 1) recordOutcome(withoutRule());
+    for (let i = 0; i < 7; i += 1) recordOutcome(withRule('prefer-type-files', weak()));
+    const first = deriveRules().map((rule) => [rule.id, rule.active, rule.trial?.verdict, rule.trial?.delta]);
+    const second = deriveRules().map((rule) => [rule.id, rule.active, rule.trial?.verdict, rule.trial?.delta]);
+    expect(first).toEqual(second);
+  });
+
+  it('reports the measured before/after only once both sides exist', () => {
+    // Only adapted runs so far: a comparison would be a guess, so it is withheld.
+    for (let i = 0; i < 4; i += 1) recordOutcome(withRule('prefer-type-files'));
+    expect(accuracyReport().baselineRate).toBeNull();
+
+    for (let i = 0; i < 4; i += 1) recordOutcome(withoutRule());
+    const report = accuracyReport();
+    expect(report.adaptedRate).toBe(1);
+    expect(report.baselineRate).toBe(1);
+  });
+
+  it('attributes a run to a rule only when that rule shaped it', async () => {
+    const res = await runCodeOnlyAI({ prompt: 'Write a debounce helper in TypeScript' });
+    expect(res.evolution?.applied).toEqual(expect.any(Array));
+    // Whatever is claimed as applied must also be reported as active, never invented.
+    const active = new Set((res.evolution?.rules ?? []).filter((r) => r.active).map((r) => r.id));
+    for (const id of res.evolution?.applied ?? []) expect(active.has(id)).toBe(true);
   });
 });

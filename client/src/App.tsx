@@ -45,6 +45,12 @@ import {
   snapshotLearning,
 } from './api';
 import { safeReadJson, safeSetItem } from './storage';
+import {
+  describeRules,
+  evolutionHeadline,
+  withdrawalNotice,
+  type EvolutionView,
+} from './evolutionView';
 import { AssistantMessage } from './components/AssistantMessage';
 import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
@@ -928,20 +934,28 @@ export function App() {
                                     response.evolution.applied.length > 0 && (
                                       <span
                                         className="mt-1 block text-[10px] text-violet-300/80"
-                                        title={response.evolution.rules
-                                          .filter((rule) => rule.active)
-                                          .map((rule) => `${rule.description} (${rule.evidence.detail})`)
+                                        title={describeRules(
+                                          response.evolution as unknown as EvolutionView
+                                        )}
+                                      >
+                                        {evolutionHeadline(
+                                          response.evolution as unknown as EvolutionView
+                                        )}
+                                      </span>
+                                    )}
+                                  {response.evolution &&
+                                    withdrawalNotice(
+                                      response.evolution as unknown as EvolutionView
+                                    ) && (
+                                      <span
+                                        className="mt-1 block text-[10px] text-amber-300/70"
+                                        title={response.evolution.reverted
+                                          ?.map((entry) => entry.reason)
                                           .join('\n')}
                                       >
-                                        Adapted {response.evolution.applied.length} behaviour
-                                        {response.evolution.applied.length === 1 ? '' : 's'} from{' '}
-                                        {response.evolution.sampleCount} past run
-                                        {response.evolution.sampleCount === 1 ? '' : 's'}
-                                        {response.evolution.accuracy.trend === 'improving'
-                                          ? ' · improving'
-                                          : response.evolution.accuracy.trend === 'declining'
-                                            ? ' · declining'
-                                            : ''}
+                                        {withdrawalNotice(
+                                          response.evolution as unknown as EvolutionView
+                                        )}
                                       </span>
                                     )}
                                   {response.context &&

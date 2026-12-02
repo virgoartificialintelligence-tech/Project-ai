@@ -181,8 +181,10 @@ export async function repairGeneratedCode(
   const rounds: RepairRound[] = [];
   let repairCalls = 0;
 
+  // The learned heal-round budget is passed through, so the rule keeps working
+  // inside the repair loop instead of only on the first pass.
   const healOf = (target: GeneratedFile[]) =>
-    healGeneratedFiles(target, { mode: options.mode });
+    healGeneratedFiles(target, { mode: options.mode, healRounds: options.healRounds });
 
   // Deterministic pass first: never spend a model call on something a fixer can do.
   let heal = healOf(files);

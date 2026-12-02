@@ -147,11 +147,40 @@ export interface GenerateResponse {
       description: string;
       evidence: { support: number; total: number; detail: string };
       active: boolean;
+      /** Which outcome the rule is judged on. */
+      domain?: string;
+      /** Outcomes observed while the rule was live. */
+      trial?: {
+        applied: number;
+        succeeded: number;
+        baseline: number;
+        baselineSucceeded: number;
+        verdict: string;
+        delta: number | null;
+        judgedAt: number;
+      };
     }>;
-    /** Rule ids that changed how this run executed. */
+    /** Rule ids that changed how this run executed (not merely active). */
     applied: string[];
+    /** Rule ids believed to be in force for the next run. */
+    active?: string[];
     sampleCount: number;
-    accuracy: { rate: number; trend: string };
+    accuracy: {
+      rate: number;
+      trend: string;
+      /** Convergence rate on runs a learned rule shaped; null until measured. */
+      adaptedRate?: number | null;
+      /** Convergence rate on runs before any rule applied; null until measured. */
+      baselineRate?: number | null;
+    };
+    /** Rules that were retired or reverted, and why. */
+    reverted?: Array<{
+      id: string;
+      verdict: string;
+      delta: number | null;
+      reason: string;
+      at: number;
+    }>;
     guidanceApplied: boolean;
   };
   usage?: {
