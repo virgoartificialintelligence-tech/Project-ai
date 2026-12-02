@@ -1,5 +1,6 @@
 import { ProviderError, RequestError } from './errors.js';
 import { callChatProvider } from './providers.js';
+import { assistantPlugins } from './plugins/index.js';
 import type { ChatRequest, ChatResponse, ConversationTurn } from './types.js';
 
 const MAX_PROMPT_LENGTH = 24_000;
@@ -37,6 +38,12 @@ export async function runChatAssistant(request: ChatRequest): Promise<ChatRespon
   if (!prompt) throw new RequestError('Message cannot be empty.', 400);
   if (prompt.length > MAX_PROMPT_LENGTH) {
     throw new RequestError('Message exceeds the 24KB limit.', 413);
+  }
+
+  // Plugin commands are explicit and execute locally before any provider call.
+  const pluginResult = await assistantPlugins.execute(prompt);
+  if (pluginResult) {
+    return { content: pluginResult.content, provider: 'local', model: `plugin:${pluginResult.plugin}`, durationMs: Date.now() - startedAt };
   }
 
   const provider = request.provider ?? 'local';

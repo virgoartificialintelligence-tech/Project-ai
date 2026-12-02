@@ -4,7 +4,7 @@
 
 Also deployed on Vercel: https://codeonly-ai.vercel.app
 
-A general-purpose AI chat assistant alongside a guarded software-engineering workspace, web IDE, API, and CLI. Chat answers ordinary questions in the conversation; coding tasks continue to use the existing code-generation, analysis, and file-workspace pipeline.
+An all-round AI assistant for questions, planning, writing, and coding, alongside a guarded software-engineering workspace, web IDE, API, and CLI. Chat answers ordinary questions in the conversation; coding tasks continue to use the existing code-generation, analysis, and file-workspace pipeline.
 
 ## Features
 
@@ -40,7 +40,7 @@ A general-purpose AI chat assistant alongside a guarded software-engineering wor
 - **Web IDE & browser sandbox (`client/`)**:
   - Multi-file syntax-highlighted code workspace with `Pure Code`, `Code + Comments`, and `Diff` output modes.
   - Safe in-browser Web Worker execution for JavaScript/TypeScript and sandboxed `<iframe>` preview for HTML/CSS/JS.
-- **CLI (`src/cli.ts`)**: Code-focused one-shot and interactive terminal interface, plus `--chat` for general questions through a configured provider.
+- **CLI (`src/cli.ts`)**: General assistant chat by default, with explicit coding modes for one-shot and interactive use.
 - **Input validation**: Every API request is validated before it reaches a provider. Malformed fields, bad history turns, and oversized prompts receive `400`/`413` responses; upstream provider failures receive `502` with a readable reason. `language` is checked against a supported allow-list (case-insensitive); other enums stay exact.
 - **Malware refusal**: Requests to build malware, ransomware, keyloggers, stealers, botnets, rootkits, or reverse shells are refused with an explanation. Defensive work — detection, mitigation, analysis, incident response — remains fully available.
 - **Bounded rate limiting**: The in-memory IP bucket map sweeps expired entries and caps at 10,000 keys, so it cannot grow without bound.
@@ -85,7 +85,7 @@ Alternatively, when running the server, set the key in the environment instead o
 
 ```bash
 # One-shot code generation (prints pure code to stdout)
-npm run cli -- "Write a binary search function in Python"
+npm run cli -- --mode generate "Write a binary search function in Python"
 
 # Run a task against a file; --write saves the result back
 npm run cli -- --mode fix --file src/app.ts "Fix the off-by-one loop"
@@ -97,9 +97,11 @@ npm run cli -- --chat "what is 18% of 250"
 npm run cli -- --chat --provider free "Explain event sourcing"
 npm run cli -- --chat --provider openai "Explain event sourcing"
 
-# Interactive code-focused REPL
+# Interactive assistant REPL (use --mode generate for a coding REPL)
 npm run cli
 ```
+
+The CLI defaults to chat; use `--mode generate` (or another coding mode) for the guarded coding workflow. Chat does not write files. The interactive chat retains recent turns during the session.
 
 `--mode`, `--strictness`, `--style`, and `--provider` validate their values, and a
 missing `--file` path fails fast with a clear message.
@@ -111,3 +113,23 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+### Assistant plugins
+
+In Chat (web, CLI, or `/api/chat`), send `/plugins` to list available tools, then
+run one explicitly, for example `/plugin text-stats Hello world`. The built-in
+`text-stats` plugin counts words, Unicode code points, and lines locally; plugin
+commands bypass the selected model and do not send their input to a provider.
+Plugin turns are excluded from later model history in the web app and CLI; API
+callers control any history they send themselves.
+The assistant does not automatically decide to invoke plugins.
+
+Developers can implement the `AssistantPlugin` interface in
+`src/core/plugins/index.ts` and add a reviewed definition to the bundled
+registry. `run(input)` may be synchronous or asynchronous and returns text.
+IDs must be unique lowercase letters, numbers, and hyphens, starting with a
+letter. Both the browser and server use the same registry. Plugins run with the
+host application's privileges: they are **not sandboxed**. Only register trusted
+code, avoid embedding credentials, and account for browser compatibility. There
+is no runtime installation, third-party marketplace, or automatic permission
+system. Normal chat prompt and plugin output limits are 24,000 characters.

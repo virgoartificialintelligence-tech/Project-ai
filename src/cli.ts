@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { runChatAssistant, runCodeOnlyAI } from './core/index.js';
-import type { CommunicationStyle, ProviderType, StrictnessMode, TaskMode } from './core/types.js';
+import type { CommunicationStyle, ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './core/types.js';
 import {
   COMMUNICATION_STYLES,
   PROVIDER_TYPES,
@@ -11,7 +11,7 @@ import {
 } from './core/validation.js';
 
 interface CliOptions {
-  mode?: TaskMode;
+  mode: TaskMode | 'chat';
   strictness: StrictnessMode;
   communicationStyle: CommunicationStyle;
   language: string;
@@ -23,7 +23,7 @@ interface CliOptions {
 
 function parseArgs(argv: string[]): CliOptions {
   const args = argv.slice(2);
-  let mode: TaskMode | undefined;
+  let mode: TaskMode | 'chat' = 'chat';
   let strictness: StrictnessMode = 'pure';
   let communicationStyle: CommunicationStyle = 'strict';
   let language = 'auto';
@@ -59,7 +59,7 @@ function parseArgs(argv: string[]): CliOptions {
       provider = value as ProviderType;
     } else if (a === '--file' && args[i + 1]) filePath = args[++i];
     else if (a === '--write') write = true;
-    else if (a === '--chat' || a === '--assistant') mode = 'chat' as TaskMode;
+    else if (a === '--chat' || a === '--assistant') mode = 'chat';
     else promptParts.push(a);
   }
 
@@ -75,7 +75,7 @@ function parseArgs(argv: string[]): CliOptions {
   };
 }
 
-async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>): Promise<boolean> {
+async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>, history: ConversationTurn[] = []): Promise<boolean> {
   let activeCode: string | undefined;
   let activeFilename: string | undefined;
 
@@ -88,21 +88,29 @@ async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>): 
     activeFilename = path.basename(resolved);
   }
 
-  if ((opts.mode as string) === 'chat') {
+  if (opts.mode === 'chat') {
+    if (opts.write) throw new Error('--write requires a coding --mode. Chat does not edit files.');
     const chat = await runChatAssistant({
       prompt,
       provider: opts.provider,
-      history: activeCode
+      history: [
+        ...(activeCode
         ? [
             { role: 'user', content: `Attached file ${activeFilename ?? 'file'}:\n\`\`\`\n${activeCode}\n\`\`\`` },
             { role: 'assistant', content: 'I have the file contents and will use them as context.' },
-          ]
-        : undefined,
+          ] as ConversationTurn[]
+        : []),
+        ...history,
+      ],
     });
     if (opts.communicationStyle === 'pair') {
       console.error('[Assistant]');
     }
     console.log(chat.content);
+    if (!chat.model.startsWith('plugin:')) {
+      history.push({ role: 'user', content: prompt }, { role: 'assistant', content: chat.content });
+      history.splice(0, Math.max(0, history.length - 12));
+    }
     return true;
   }
 
@@ -164,28 +172,23 @@ async function main() {
   }
 
   console.error(
-    'Project AI CLI — coding REPL (type "exit" to quit). Use `npm run cli -- --chat "question"` for general chat.'
+    `Project AI CLI — ${opts.mode === 'chat' ? 'assistant' : 'coding'} REPL (type "exit" to quit). Use --mode generate for coding tasks.`
   );
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stderr,
-    prompt: 'codeonly> ',
+    prompt: 'project-ai> ',
   });
 
+  const history: ConversationTurn[] = [];
   rl.prompt();
-  rl.on('line', async (line) => {
+  for await (const line of rl) {
     const trimmed = line.trim();
-    if (!trimmed) {
-      rl.prompt();
-      return;
-    }
-    if (trimmed === 'exit' || trimmed === 'quit') {
-      rl.close();
-      return;
-    }
-    await executePrompt(trimmed, opts);
+    if (trimmed === 'exit' || trimmed === 'quit') break;
+    if (trimmed) await executePrompt(trimmed, opts, history);
     rl.prompt();
-  });
+  }
+  rl.close();
 }
 
 main().catch((err) => {

@@ -119,6 +119,9 @@ console.log(findValue(items, 20));`;
 
 const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: ComposerMode }> = [
   { label: 'Explain a concept', prompt: 'Explain how solar panels work in simple terms', mode: 'chat' },
+  { label: 'Explore plugins', prompt: '/plugins', mode: 'chat' },
+  { label: 'Plan a project', prompt: 'Help me plan a community garden project step by step', mode: 'chat' },
+  { label: 'Draft an email', prompt: 'Help me draft a friendly email inviting neighbors to a community event', mode: 'chat' },
   { label: 'Build an API', prompt: 'Create an Express REST API for books', mode: 'generate' },
   { label: 'Fix a bug', prompt: 'Find and fix the bug in the active file', mode: 'fix' },
   { label: 'Write tests', prompt: 'Write unit tests for the active file', mode: 'tests' },
@@ -599,7 +602,7 @@ export function App() {
     try {
       if (effectiveMode === 'chat') {
         const history = stream
-          .filter((entry) => entry.chatResponse || entry.response?.allowed)
+          .filter((entry) => (entry.chatResponse && !entry.chatResponse.model.startsWith('plugin:')) || entry.response?.allowed)
           .slice(-6)
           .flatMap((entry) => [
             { role: 'user' as const, content: entry.prompt },
@@ -625,7 +628,7 @@ export function App() {
           // Last resort, so a chat turn never dead-ends: when a cloud or free
           // provider fails (rate limit, missing key, offline), the built-in
           // offline responder answers instead and the reason is shown above it.
-          if (providerConfig.provider === 'local') throw new Error(result.error);
+          if (providerConfig.provider === 'local' || /^\/plugins?(?:\s|$)/i.test(text)) throw new Error(result.error);
           const offline = await localChat({ prompt: text, history, provider: 'local' });
           if (activeRequestIdRef.current !== entryId) return;
           if (!offline.ok) throw new Error(result.error);
@@ -818,7 +821,7 @@ export function App() {
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">Project AI</h1>
-            <p className="hidden text-[11px] text-zinc-500 sm:block">General chat and coding workspace</p>
+            <p className="hidden text-[11px] text-zinc-500 sm:block">Your all-round assistant and coding workspace</p>
           </div>
         </div>
 
@@ -902,7 +905,7 @@ export function App() {
                 </h3>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-400">
                   {isChatMode
-                    ? 'Ask general questions, explore ideas, or get a clear explanation. Switch to a code task whenever you want generated files in the workspace.'
+                    ? 'Ask questions, brainstorm, plan, or write. Use /plugins to explore built-in tools, or switch to a code task for generated files.'
                     : 'Describe a feature, share a bug, or ask for tests. Generated code will appear in the workspace.'}
                 </p>
                 {isChatMode && providerConfig.provider === 'local' && (
@@ -975,7 +978,7 @@ export function App() {
                               <AssistantMessage content={chatResponse.content} />
                               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-900 pt-2">
                                 <span className="text-[10px] text-zinc-600">
-                                  {chatResponse.degraded ? 'Offline fallback' : providerLabel(chatResponse.provider)} ·{' '}
+                                  {chatResponse.model.startsWith('plugin:') ? 'Plugin' : chatResponse.degraded ? 'Offline fallback' : providerLabel(chatResponse.provider)} ·{' '}
                                   {chatResponse.model}
                                 </span>
                                 <button

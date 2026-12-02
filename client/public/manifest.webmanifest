@@ -1,7 +1,7 @@
 {
   "name": "Project AI",
   "short_name": "Project AI",
-  "description": "General AI chat with a guarded coding workspace and browser sandbox.",
+  "description": "An all-round AI assistant with a guarded coding workspace and browser sandbox.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",
