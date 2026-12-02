@@ -1,7 +1,38 @@
-import path from 'node:path';
 import ts from 'typescript';
 import { analyzeCode, type CodeAnalysis, type DiagnosticIssue } from './analyzer.js';
 import type { GeneratedFile, TaskMode } from './types.js';
+
+function posixNormalize(filePath: string): string {
+  const parts = filePath.replace(/\\/g, '/').split('/');
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.join('/');
+}
+
+function posixDirname(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  const idx = normalized.lastIndexOf('/');
+  return idx === -1 ? '.' : normalized.slice(0, idx) || '/';
+}
+
+function posixExtname(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot) : '';
+}
+
+function posixJoin(a: string, b: string): string {
+  if (!a || a === '.') return posixNormalize(b);
+  return posixNormalize(`${a}/${b}`);
+}
 
 export type AdvancedAnalysisMode = Extract<TaskMode, 'review' | 'security' | 'performance' | 'architecture'>;
 
@@ -181,7 +212,7 @@ function createCodeReport(
 }
 
 function normalizeModulePath(filename: string): string {
-  return path.posix.normalize(filename.replace(/\\/g, '/').replace(/^\.\//, '')).replace(/^\//, '');
+  return posixNormalize(filename.replace(/\\/g, '/').replace(/^\.\//, '')).replace(/^\//, '');
 }
 
 function collectModuleSpecifiers(file: GeneratedFile): string[] {
@@ -223,8 +254,8 @@ function collectModuleSpecifiers(file: GeneratedFile): string[] {
 }
 
 function resolveRelativeModule(from: string, specifier: string, available: Set<string>): string | null {
-  const base = normalizeModulePath(path.posix.join(path.posix.dirname(from), specifier));
-  const extension = path.posix.extname(base);
+  const base = normalizeModulePath(posixJoin(posixDirname(from), specifier));
+  const extension = posixExtname(base);
   const candidates = new Set<string>([base]);
   if (extension) {
     const stem = base.slice(0, -extension.length);
