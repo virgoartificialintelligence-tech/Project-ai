@@ -25,6 +25,7 @@ const loadGuardrail = () => import('../../src/core/guardrail.js');
 const loadAnalyzer = () => import('../../src/core/analyzer.js');
 const loadGitHubImport = () => import('../../src/core/githubImport.js');
 const loadErrors = () => import('../../src/core/errors.js');
+const loadEvolution = () => import('../../src/core/evolution.js');
 const loadValidation = () => import('../../src/core/validation.js');
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
@@ -133,4 +134,36 @@ export async function localImportGitHub(payload: { url?: string }) {
   } catch (error) {
     return toError(error);
   }
+}
+
+/**
+ * Restores learned behaviour from browser storage.
+ *
+ * The core keeps history in memory, so without this every reload would erase
+ * everything the agent had learned. Called once on startup; corrupt or
+ * old-format payloads are ignored rather than thrown.
+ */
+export async function hydrateLearning(stored: unknown): Promise<{ restored: number; skipped: number }> {
+  try {
+    const { importLearning } = await loadEvolution();
+    return importLearning(stored);
+  } catch {
+    return { restored: 0, skipped: 0 };
+  }
+}
+
+/** Snapshot of learned history for persistence. */
+export async function snapshotLearning(): Promise<unknown> {
+  try {
+    const { exportLearning } = await loadEvolution();
+    return exportLearning();
+  } catch {
+    return null;
+  }
+}
+
+/** Clears everything the agent has learned. */
+export async function clearLearning(): Promise<void> {
+  const { resetLearning } = await loadEvolution();
+  resetLearning();
 }

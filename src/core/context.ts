@@ -36,6 +36,8 @@ export interface ContextOptions {
   projectFiles?: GeneratedFile[];
   /** Approximate token budget for context (default 6000). */
   budget?: number;
+  /** Learned preference: always keep shared type files, even unnamed ones. */
+  preferTypeFiles?: boolean;
 }
 
 /** Rough token estimate; good enough for budgeting, not for billing. */
@@ -203,7 +205,9 @@ export function selectContext(options: ContextOptions): ContextSelection {
 
     if (isTypeFile(file.filename)) {
       score += 8;
-      relevant = relevant || isSharedTypes(file.filename);
+      // Learned preference from the evolution rules: shared types are habitually
+      // needed even when the request does not name them explicitly.
+      relevant = relevant || isSharedTypes(file.filename) || options.preferTypeFiles === true;
       reasons.push('shared type definitions');
     }
 

@@ -18,6 +18,12 @@ export interface ProviderCallParams {
   activeFilename?: string;
   projectFiles?: Array<{ filename: string; language: string; content: string }>;
   history?: ConversationTurn[];
+  /** Learned context budget override (from the evolution rules). */
+  contextBudget?: number;
+  /** Prefer shared type files even when the prompt does not name them. */
+  preferTypeFiles?: boolean;
+  /** Extra guidance appended to the system prompt by the evolution rules. */
+  guidance?: string;
 }
 
 export interface ProviderCallResult {
@@ -134,7 +140,8 @@ function buildUserMessage(
   language?: string,
   activeFilename?: string,
   projectFiles?: Array<{ filename: string; language: string; content: string }>,
-  budget?: number
+  budget?: number,
+  preferTypeFiles?: boolean
 ): { message: string; context: ContextSelection } {
   const sections = [prompt];
   if (activeCode?.trim()) {
@@ -149,6 +156,7 @@ function buildUserMessage(
     activeCode,
     projectFiles,
     budget,
+    preferTypeFiles,
   });
 
   const rendered = renderContext(selection);
@@ -189,18 +197,24 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     };
   }
 
-  const systemPrompt = buildSystemPrompt({
+  const baseSystemPrompt = buildSystemPrompt({
     mode: params.mode,
     strictness: params.strictness,
     language: params.language,
     communicationStyle: params.communicationStyle,
   });
+  // Learned rules are appended as guidance, never as overrides of hard rules.
+  const systemPrompt = params.guidance
+    ? `${baseSystemPrompt}\n\n${params.guidance}`
+    : baseSystemPrompt;
   const { message: userMessage, context } = buildUserMessage(
     params.prompt,
     params.activeCode,
     params.language,
     params.activeFilename,
-    params.projectFiles
+    params.projectFiles,
+    params.contextBudget,
+    params.preferTypeFiles
   );
 
   if (provider === 'openai' || provider === 'openai-compatible') {

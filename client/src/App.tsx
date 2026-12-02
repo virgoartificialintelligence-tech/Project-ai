@@ -36,11 +36,13 @@ import type {
   TaskMode,
 } from '../../src/core/types';
 import {
+  hydrateLearning,
   localAnalyze,
   localChat,
   localGenerateWithProgress,
   localGuardrail,
   localImportGitHub,
+  snapshotLearning,
 } from './api';
 import { safeReadJson, safeSetItem } from './storage';
 import { AssistantMessage } from './components/AssistantMessage';
@@ -245,6 +247,15 @@ function loadSavedProviderConfig(): ProviderConfig {
 }
 
 export function App() {
+  // Restore learned behaviour once on startup so the agent does not forget
+  // everything on reload. Runs before the first request, never blocks render.
+  const hydrated = useRef(false);
+  if (!hydrated.current) {
+    hydrated.current = true;
+    const stored = safeReadJson<unknown>('codeonly_learning_v1');
+    if (stored) void hydrateLearning(stored);
+  }
+
   const savedSession = useRef(loadSavedSession()).current;
   const savedMode = savedSession?.mode ?? 'chat';
   const savedTaskMode: TaskMode = savedMode === 'chat' ? 'generate' : savedMode;
@@ -302,6 +313,13 @@ export function App() {
       // ignore
     }
   }, [providerConfig]);
+
+  useEffect(() => {
+    // Persist what the agent has learned alongside the session.
+    void snapshotLearning().then((snapshot) => {
+      if (snapshot) safeSetItem('codeonly_learning_v1', JSON.stringify(snapshot));
+    });
+  }, [stream.length]);
 
   useEffect(() => {
     // safeSetItem swallows quota errors; a large workspace must not break a turn.
@@ -906,6 +924,26 @@ export function App() {
                                       {response.intelligence?.converged === false ? ' (issues remain)' : ''}
                                     </span>
                                   )}
+                                  {response.evolution &&
+                                    response.evolution.applied.length > 0 && (
+                                      <span
+                                        className="mt-1 block text-[10px] text-violet-300/80"
+                                        title={response.evolution.rules
+                                          .filter((rule) => rule.active)
+                                          .map((rule) => `${rule.description} (${rule.evidence.detail})`)
+                                          .join('\n')}
+                                      >
+                                        Adapted {response.evolution.applied.length} behaviour
+                                        {response.evolution.applied.length === 1 ? '' : 's'} from{' '}
+                                        {response.evolution.sampleCount} past run
+                                        {response.evolution.sampleCount === 1 ? '' : 's'}
+                                        {response.evolution.accuracy.trend === 'improving'
+                                          ? ' · improving'
+                                          : response.evolution.accuracy.trend === 'declining'
+                                            ? ' · declining'
+                                            : ''}
+                                      </span>
+                                    )}
                                   {response.context &&
                                     response.context.files.length > 0 &&
                                     (response.usage?.modelCalls ?? 0) > 1 && (

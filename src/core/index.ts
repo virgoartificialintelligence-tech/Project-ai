@@ -1,6 +1,14 @@
 import { analyzeCode } from './analyzer.js';
 import { buildCommunicationPayload } from './communication.js';
 import { estimateTokens } from './context.js';
+import {
+  accuracyReport,
+  deriveRules,
+  getOutcomes,
+  recordOutcome,
+  renderGuidance,
+  type EvolutionRule,
+} from './evolution.js';
 import { healGeneratedFiles } from './healer.js';
 import { repairGeneratedCode } from './repair.js';
 import { enforceCodeOnly } from './enforcer.js';
@@ -106,6 +114,19 @@ export async function runCodeOnlyAI(
     };
   }
 
+  // Self-evolution: derive behaviour rules from past outcomes. Never throws, and
+  // never overrides the hard rules in the system prompt.
+  const learnedRules: EvolutionRule[] = deriveRules();
+  const ruleEffect = <T>(category: string, key: string, fallback: T): T => {
+    const rule = learnedRules.find(
+      (candidate) => candidate.active && candidate.category === category && key in candidate.effect
+    );
+    return (rule?.effect[key] as T | undefined) ?? fallback;
+  };
+  const learnedGuidance = renderGuidance(learnedRules);
+  const learnedContextBudget = ruleEffect<number | undefined>('tighten_context', 'contextBudget', undefined);
+  const learnedPreferTypes = ruleEffect<boolean>('include_types', 'alwaysIncludeTypes', false);
+
   emit({ stage: 'context', message: 'Selecting workspace context', progress: 0.15 });
   emit({
     stage: 'generating',
@@ -126,6 +147,9 @@ export async function runCodeOnlyAI(
     activeFilename: request.activeFilename,
     projectFiles: request.projectFiles,
     history: request.history,
+    contextBudget: learnedContextBudget,
+    preferTypeFiles: learnedPreferTypes,
+    guidance: learnedGuidance,
   });
 
   emit({ stage: 'enforcing', message: 'Enforcing code-only output', progress: 0.55 });
@@ -211,6 +235,12 @@ export async function runCodeOnlyAI(
     language: resolvedLanguage,
     projectFiles: enforced.files,
     enabled: repairEnabled,
+    // Learned adaptations from the evolution rules.
+    minimalRepair: ruleEffect<boolean>('verify_repair', 'minimalRepair', false),
+    avoidRules: learnedRules
+      .filter((rule) => rule.active && rule.category === 'avoid_rules')
+      .map((rule) => String(rule.effect.avoidRule ?? ''))
+      .filter(Boolean),
     callModel: async (repairPrompt) =>
       callCodingProvider({
         provider,
@@ -258,6 +288,58 @@ export async function runCodeOnlyAI(
 
   emit({ stage: 'done', message: 'Complete', progress: 1 });
 
+  // Close the learning loop: every run becomes evidence for the next one.
+  // Outcomes are recorded only for requests that actually executed.
+  const stuckRules = [
+    ...new Set(
+      (analysis?.issues ?? [])
+        .filter((issue) => !issue.fixable)
+        .map((issue) => issue.rule)
+        .concat(repair.heal.remaining.map((issue) => issue.rule))
+    ),
+  ];
+  let evolution;
+  try {
+    recordOutcome({
+      provider,
+      mode,
+      language: resolvedLanguage,
+      allowed: true,
+      healedIssues,
+      repairRounds: repair.rounds.filter((round) => round.accepted).length,
+      rejectedRewrites: repair.rounds.filter((round) => !round.accepted).length,
+      converged: repair.converged,
+      verification: verification.status,
+      remainingIssues: (analysis?.issues ?? []).length,
+      stuckRules,
+      contextFiles: providerResult.context?.files.length ?? 0,
+      contextDropped: providerResult.context?.dropped.length ?? 0,
+      contextTruncated:
+        providerResult.context?.files.filter((file) => file.truncated).length ?? 0,
+      contextTokens: providerResult.context?.estimatedTokens ?? 0,
+      contextBudget: providerResult.context?.budget ?? 0,
+      modelCalls: 1 + repair.repairCalls,
+      durationMs: Date.now() - startedAt,
+    });
+    const accuracy = accuracyReport(getOutcomes());
+    evolution = {
+      rules: learnedRules.map((rule) => ({
+        id: rule.id,
+        category: rule.category,
+        description: rule.description,
+        evidence: rule.evidence,
+        active: rule.active,
+      })),
+      applied: learnedRules.filter((rule) => rule.active).map((rule) => rule.id),
+      sampleCount: accuracy.total,
+      accuracy: { rate: accuracy.rate, trend: accuracy.trend },
+      guidanceApplied: learnedGuidance.length > 0,
+    };
+  } catch {
+    // Learning is best-effort; a failure here must never fail the request.
+    evolution = undefined;
+  }
+
   return {
     allowed: true,
     guardrail,
@@ -293,6 +375,7 @@ export async function runCodeOnlyAI(
           strategy: providerResult.context.strategy,
         }
       : undefined,
+    evolution,
     usage: {
       modelCalls: 1 + repair.repairCalls,
       promptTokens: estimateTokens(request.prompt),

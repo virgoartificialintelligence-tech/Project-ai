@@ -139,6 +139,21 @@ export interface GenerateResponse {
     budget: number;
     strategy: string;
   };
+  /** Behaviour rules the agent derived from past outcomes and applied here. */
+  evolution?: {
+    rules: Array<{
+      id: string;
+      category: string;
+      description: string;
+      evidence: { support: number; total: number; detail: string };
+      active: boolean;
+    }>;
+    /** Rule ids that changed how this run executed. */
+    applied: string[];
+    sampleCount: number;
+    accuracy: { rate: number; trend: string };
+    guidanceApplied: boolean;
+  };
   usage?: {
     /** Model calls made for this request, including repair rounds. */
     modelCalls: number;
