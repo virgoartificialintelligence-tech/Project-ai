@@ -1,11 +1,40 @@
 const buckets = new Map<string, { count: number; resetAt: number }>();
 
+/**
+ * Upper bound on tracked keys. Without this the Map grows forever: every distinct
+ * client IP (or spoofed X-Forwarded-For) would add an entry that is never freed.
+ */
+const MAX_BUCKETS = 10_000;
+
+/**
+ * Drop expired buckets. Sweeping is throttled so a hot path does not pay O(n)
+ * on every call, but the throttle is short enough that a burst of expired keys
+ * is reclaimed promptly instead of lingering for a full minute.
+ */
+const SWEEP_INTERVAL_MS = 1_000;
+let lastSweep = 0;
+function sweep(now: number): void {
+  if (now - lastSweep < SWEEP_INTERVAL_MS && buckets.size < MAX_BUCKETS) return;
+  lastSweep = now;
+  for (const [key, entry] of buckets) {
+    if (now >= entry.resetAt) buckets.delete(key);
+  }
+  // If still full, evict the entries that reset soonest to keep memory bounded.
+  if (buckets.size >= MAX_BUCKETS) {
+    const sorted = [...buckets.entries()].sort((a, b) => a[1].resetAt - b[1].resetAt);
+    for (const [key] of sorted.slice(0, sorted.length - MAX_BUCKETS + 1)) {
+      buckets.delete(key);
+    }
+  }
+}
+
 export function checkRateLimit(
   key: string,
   limit = 60,
   windowMs = 60_000
 ): { allowed: boolean; remaining: number; resetInSec: number } {
   const now = Date.now();
+  sweep(now);
   const entry = buckets.get(key);
   if (!entry || now >= entry.resetAt) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -24,6 +53,22 @@ export function checkRateLimit(
     remaining: Math.max(0, limit - entry.count),
     resetInSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
   };
+}
+
+/** Exposed for tests and diagnostics. */
+export function rateLimitBucketCount(): number {
+  return buckets.size;
+}
+
+export function resetRateLimits(): void {
+  buckets.clear();
+  lastSweep = 0;
+}
+
+/** Forces an immediate sweep of expired buckets (used by tests and maintenance). */
+export function sweepRateLimits(now = Date.now()): void {
+  lastSweep = 0;
+  sweep(now);
 }
 
 export function getClientIp(req: {

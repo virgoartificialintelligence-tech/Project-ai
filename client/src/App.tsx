@@ -393,7 +393,12 @@ export function App() {
             code: activeFile.content,
             language: activeFile.language,
             filename: activeFile.filename,
-            projectFiles: files,
+            // Only send neighbouring files needed for import resolution, capped so a
+            // large workspace does not upload megabytes on every keystroke.
+            projectFiles: files
+              .filter((file) => file.filename !== activeFile.filename)
+              .slice(0, 12)
+              .map((file) => ({ ...file, content: file.content.slice(0, 20_000) })),
           }),
         });
         if (res.ok) {
@@ -845,6 +850,36 @@ export function App() {
                                   <span className="mt-1 block truncate text-xs text-zinc-500">
                                     {response.files.map((file) => file.filename).join(' · ')}
                                   </span>
+                                  {response.verification && (
+                                    <span
+                                      className={`mt-1.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                        response.verification.status === 'failed'
+                                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                          : response.verification.status === 'warned'
+                                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                            : response.verification.status === 'passed'
+                                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                              : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                                      }`}
+                                      title={response.verification.checks
+                                        .map((check) => `${check.status.toUpperCase()} ${check.name}: ${check.detail}`)
+                                        .join('\n')}
+                                    >
+                                      {response.verification.status === 'failed'
+                                        ? 'Verification failed'
+                                        : response.verification.status === 'warned'
+                                          ? 'Verified with warnings'
+                                          : response.verification.status === 'passed'
+                                            ? 'Verified'
+                                            : 'Not verified'}
+                                    </span>
+                                  )}
+                                  {typeof response.intelligence?.unhealedIssues === 'number' &&
+                                    response.intelligence.unhealedIssues > 0 && (
+                                      <span className="mt-1 block text-[10px] text-amber-300/80">
+                                        {response.intelligence.unhealedIssues} fixable issue(s) remain — review before use
+                                      </span>
+                                    )}
                                 </span>
                                 <span className="shrink-0 text-xs text-emerald-300 group-hover:text-emerald-200">
                                   Open code →

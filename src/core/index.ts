@@ -1,6 +1,7 @@
 import { analyzeCode } from './analyzer.js';
-import { astAutoFix } from './astTransformer.js';
 import { buildCommunicationPayload } from './communication.js';
+import { healGeneratedFiles } from './healer.js';
+import { verifyGeneratedOutput } from './verifier.js';
 import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
@@ -96,26 +97,27 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     activeFilename: request.activeFilename,
   });
 
-  // Self-Verification & AST Auto-Heal Loop on generated JS/TS files
-  let healedIssues = 0;
+  // Verified self-heal: fix, re-analyze, and only count what a second pass confirms.
   const steps = [...(providerResult.steps ?? [`Provider: ${provider} (${providerResult.modelUsed})`])];
-
-  if (strictness !== 'diff' && !reportMode) {
-    for (const file of enforced.files) {
-      if (['typescript', 'ts', 'tsx', 'javascript', 'js', 'jsx'].includes(file.language)) {
-        const preCheck = analyzeCode(file.content, file.language);
-        const fixable = preCheck.issues.filter((i) => i.fixable);
-        if (fixable.length > 0 && mode !== 'explain') {
-          const healed = astAutoFix(file.content);
-          if (healed.changes.length > 0) {
-            file.content = healed.code;
-            healedIssues += healed.changes.length;
-            steps.push(`Self-Heal (${file.filename}): ${healed.changes.join('; ')}`);
-          }
-        }
-      }
-    }
-  }
+  // The local engine's fix/refactor pre-pass edits the buffer before this point,
+  // so hand the healer the code the user actually supplied to verify those edits.
+  const originalFiles =
+    request.activeCode?.trim() && request.activeFilename
+      ? [{ filename: request.activeFilename, content: request.activeCode }]
+      : undefined;
+  const heal = healGeneratedFiles(enforced.files, {
+    mode,
+    originalFiles,
+    // Explain mode should describe the input, not silently rewrite it.
+    enabled: strictness !== 'diff' && !reportMode && mode !== 'explain' && mode !== 'comms',
+  });
+  enforced.files = heal.files;
+  const healedIssues = heal.fixedCount;
+  steps.push(...heal.steps);
+  steps.push(
+    `Self-Heal verified: ${healedIssues} fix(es) confirmed by re-analysis` +
+      (heal.remaining.length > 0 ? `, ${heal.remaining.length} fixable issue(s) remain` : '')
+  );
 
   const rawCode =
     enforced.files.length === 1
@@ -144,6 +146,19 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     steps.push(`AST Verify: Grade ${analysis.maintainabilityGrade} (C=${analysis.totalComplexity}, ${analysis.issues.length} issues)`);
   }
 
+  const verification = verifyGeneratedOutput({
+    files: enforced.files,
+    mode,
+    language: resolvedLanguage,
+    strictness,
+  });
+  steps.push(
+    `Verification: ${verification.status}` +
+      (verification.checks.some((check) => check.status === 'failed')
+        ? ` (${verification.checks.find((check) => check.status === 'failed')?.detail})`
+        : '')
+  );
+
   const communication = buildCommunicationPayload({
     style: communicationStyle,
     mode,
@@ -166,10 +181,13 @@ export async function runCodeOnlyAI(request: GenerateRequest): Promise<GenerateR
     rawCode,
     primaryLanguage: resolvedLanguage,
     analysis,
+    verification,
     intelligence: {
       intent: providerResult.intent ?? `${guardrail.category}_${mode}`,
       steps,
       healedIssues,
+      healRounds: heal.rounds.length,
+      unhealedIssues: heal.remaining.length,
     },
     communication,
     metrics: {

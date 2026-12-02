@@ -9,12 +9,16 @@ A general-purpose AI chat assistant alongside a guarded software-engineering wor
   - The **Built-in Local Engine** is a zero-setup coding synthesizer and static fixer. It does not provide general-purpose chat.
   - Ollama can run without a cloud key; choose a general-purpose model for chat if the configured model is code-specialized.
 - **Guarded coding workflow (`/api/generate`)**: Preserves code generation, debugging, refactoring, tests, explanations, and specialist reports. Coding requests still pass through the code-intent guardrail and code-only output enforcer.
+- **Verified self-heal**: Generated and fixed code passes through a bounded (max 3 round) heal loop that applies deterministic fixes, **re-analyzes the result**, and only counts a fix when the second pass confirms the issue is gone. Fixes already applied upstream (e.g. by `fix`/`refactor` mode) are re-verified the same way. Python mutable defaults and `== None` are repaired too. Unresolved fixable issues are reported (`intelligence.unhealedIssues`) instead of being silently claimed.
+- **Output verification**: Every `/api/generate` response carries a `verification` block (`passed`, `warned`, `failed`, `skipped`) covering syntax parsing, empty/comment-only output, virtual TypeScript checking, and a per-mode intent check (for example, `tests` mode must actually contain `describe`/`it`/`expect`). A failing check sets `verification.blocking`, and the CLI exits non-zero. This is static verification, not a runtime test suite.
 - **Static analysis**: Review, security, performance, and architecture reports include evidence from supplied code. These reports are heuristic; they do not replace tests, profiling, or a professional security audit.
 - **Web IDE & browser sandbox (`client/`)**:
   - Multi-file syntax-highlighted code workspace with `Pure Code`, `Code + Comments`, and `Diff` output modes.
   - Safe in-browser Web Worker execution for JavaScript/TypeScript and sandboxed `<iframe>` preview for HTML/CSS/JS.
 - **CLI (`src/cli.ts`)**: Code-focused one-shot and interactive terminal interface, plus `--chat` for general questions through a configured provider.
-- **Input validation**: Every API request is validated before it reaches a provider. Malformed fields, bad history turns, and oversized prompts receive `400`/`413` responses; upstream provider failures receive `502` with a readable reason.
+- **Input validation**: Every API request is validated before it reaches a provider. Malformed fields, bad history turns, and oversized prompts receive `400`/`413` responses; upstream provider failures receive `502` with a readable reason. `language` is checked against a supported allow-list (case-insensitive); other enums stay exact.
+- **Malware refusal**: Requests to build malware, ransomware, keyloggers, stealers, botnets, rootkits, or reverse shells are refused with an explanation. Defensive work — detection, mitigation, analysis, incident response — remains fully available.
+- **Bounded rate limiting**: The in-memory IP bucket map sweeps expired entries and caps at 10,000 keys, so it cannot grow without bound.
 
 ## Usage
 
