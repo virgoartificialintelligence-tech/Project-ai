@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { parseGitHubInput } from '../src/core/githubImport.js';
 import {
   analyzeCode,
+  checkTypeScriptSemantics,
   enforceCodeOnly,
   evaluateGuardrail,
   runCodeOnlyAI,
 } from '../src/core/index.js';
+import { checkRateLimit } from '../src/core/rateGuard.js';
 
 describe('CodeOnly Guardrail', () => {
   it('allows explicit programming and engineering prompts', () => {
@@ -318,5 +321,29 @@ describe('runCodeOnlyAI end-to-end (local engine)', () => {
       prompt: 'Write an email to my boss asking for vacation',
     });
     expect(blockedEmail.allowed).toBe(false);
+  });
+
+  it('catches TypeScript semantic type errors, parses GitHub URLs, and enforces rate limits', () => {
+    const semanticIssues = checkTypeScriptSemantics([
+      {
+        filename: 'typed.ts',
+        language: 'typescript',
+        content: 'export function sum(a: number, b: number): number { return a + b; }\nconst bad: string = sum(1, 2);',
+      },
+    ]);
+    expect(semanticIssues.some((i) => i.rule === 'ts-2322')).toBe(true);
+
+    const parsedRepo = parseGitHubInput('https://github.com/vercel/next.js');
+    expect(parsedRepo).toEqual({ owner: 'vercel', repo: 'next.js' });
+
+    const parsedBlob = parseGitHubInput('https://github.com/foo/bar/blob/main/src/app.ts');
+    expect(parsedBlob).toEqual({ owner: 'foo', repo: 'bar', ref: 'main', filePath: 'src/app.ts' });
+
+    const r1 = checkRateLimit('test-key', 2, 60_000);
+    const r2 = checkRateLimit('test-key', 2, 60_000);
+    const r3 = checkRateLimit('test-key', 2, 60_000);
+    expect(r1.allowed).toBe(true);
+    expect(r2.allowed).toBe(true);
+    expect(r3.allowed).toBe(false);
   });
 });

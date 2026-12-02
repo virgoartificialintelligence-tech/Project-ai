@@ -27,6 +27,7 @@ export interface GenerateRequest {
   language?: string;
   activeCode?: string;
   activeFilename?: string;
+  projectFiles?: GeneratedFile[];
   history?: ConversationTurn[];
   provider?: ProviderType;
   apiKey?: string;

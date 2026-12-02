@@ -1,3 +1,5 @@
+import type { GeneratedFile } from '../../src/core/types';
+
 export interface SandboxExecutionResult {
   kind: 'console' | 'html' | 'unsupported';
   logs: Array<{ level: 'log' | 'warn' | 'error'; text: string }>;
@@ -32,6 +34,111 @@ function stripModuleSyntax(js: string): string {
     .replace(/^\s*export\s+default\s+/gm, '')
     .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, '');
 }
+
+async function transpileTs(code: string): Promise<{ js?: string; error?: string }> {
+  const res = await fetch('/api/transpile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    return { error: data.error || 'TypeScript transpilation failed' };
+  }
+  const data = (await res.json()) as { js: string };
+  return { js: data.js };
+}
+
+function resolveRelativeFile(specifier: string, allFiles: GeneratedFile[]): GeneratedFile | undefined {
+  const clean = specifier.replace(/^\.\//, '').replace(/\.(ts|tsx|js|jsx)$/, '');
+  return allFiles.find((f) => {
+    const base = f.filename.replace(/\.(ts|tsx|js|jsx)$/, '');
+    return base === clean || f.filename === specifier || base.endsWith(`/${clean}`);
+  });
+}
+
+async function bundleWithWorkspace(
+  entryCode: string,
+  entryLang: string,
+  allFiles: GeneratedFile[]
+): Promise<{ js?: string; error?: string }> {
+  const visited = new Set<string>();
+  const orderedModules: string[] = [];
+
+  async function collect(code: string, lang: string) {
+    const importRegex = /^\s*import\s+(?:type\s+)?[\s\S]*?from\s+['"](\.[^'"]+)['"];?\s*$/gm;
+    let match: RegExpExecArray | null;
+    while ((match = importRegex.exec(code)) !== null) {
+      const spec = match[1];
+      const dep = resolveRelativeFile(spec, allFiles);
+      if (dep && !visited.has(dep.filename)) {
+        visited.add(dep.filename);
+        await collect(dep.content, dep.language);
+      }
+    }
+
+    let js = code;
+    if (['typescript', 'ts', 'tsx'].includes(lang.toLowerCase())) {
+      const t = await transpileTs(code);
+      if (t.error) throw new Error(t.error);
+      js = t.js ?? '';
+    }
+    orderedModules.push(stripModuleSyntax(js));
+  }
+
+  try {
+    await collect(entryCode, entryLang);
+    return { js: orderedModules.join('\n\n') };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Workspace bundling failed' };
+  }
+}
+
+const TEST_HARNESS_PRELUDE = `
+const __testResults = [];
+const __suiteStack = [];
+function describe(name, fn) {
+  __suiteStack.push(name);
+  try { fn(); } finally { __suiteStack.pop(); }
+}
+function it(name, fn) {
+  const label = [...__suiteStack, name].join(' > ');
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') {
+      throw new Error('Async tests require await runner');
+    }
+    __testResults.push({ label, pass: true });
+    console.log('✓ PASS: ' + label);
+  } catch (err) {
+    __testResults.push({ label, pass: false, err: err && err.message ? err.message : String(err) });
+    console.error('✗ FAIL: ' + label + ' — ' + (err && err.message ? err.message : String(err)));
+  }
+}
+const test = it;
+function expect(actual) {
+  return {
+    toBe: (expected) => { if (!Object.is(actual, expected)) throw new Error('Expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(actual)); },
+    toEqual: (expected) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(actual)); },
+    toBeDefined: () => { if (actual === undefined) throw new Error('Expected value to be defined'); },
+    toBeTruthy: () => { if (!actual) throw new Error('Expected truthy value'); },
+    toBeFalsy: () => { if (actual) throw new Error('Expected falsy value'); },
+    toContain: (item) => { if (!actual || typeof actual.includes !== 'function' || !actual.includes(item)) throw new Error('Expected to contain ' + JSON.stringify(item)); },
+    toBeGreaterThan: (n) => { if (!(actual > n)) throw new Error('Expected ' + actual + ' > ' + n); },
+    toThrow: () => {
+      let threw = false;
+      try { actual(); } catch { threw = true; }
+      if (!threw) throw new Error('Expected function to throw');
+    },
+    not: {
+      toBe: (expected) => { if (Object.is(actual, expected)) throw new Error('Expected not ' + JSON.stringify(expected)); },
+      toThrow: () => {
+        try { actual(); } catch (e) { throw new Error('Expected not to throw, threw: ' + (e && e.message ? e.message : e)); }
+      },
+    },
+  };
+}
+`;
 
 async function runPythonInSandbox(code: string, started: number): Promise<SandboxExecutionResult> {
   const html = `<!DOCTYPE html>
@@ -86,9 +193,79 @@ async function runPythonInSandbox(code: string, started: number): Promise<Sandbo
   };
 }
 
+async function runSqlInSandbox(code: string, started: number): Promise<SandboxExecutionResult> {
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body { margin: 0; padding: 12px; background: #09090b; color: #e4e4e7; font-family: ui-monospace, monospace; font-size: 12px; }
+    .status { color: #34d399; margin-bottom: 8px; }
+    .err { color: #fb7185; white-space: pre-wrap; }
+    table { border-collapse: collapse; margin: 8px 0 14px; width: 100%; }
+    th, td { border: 1px solid #27272a; padding: 5px 8px; text-align: left; }
+    th { background: #18181b; color: #6ee7b7; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/sql-wasm.js"></script>
+</head>
+<body>
+  <div id="status" class="status">Initializing SQLite WASM sandbox...</div>
+  <div id="out"></div>
+  <script>
+    (async () => {
+      const statusEl = document.getElementById('status');
+      const outEl = document.getElementById('out');
+      if (typeof initSqlJs !== 'function') {
+        statusEl.className = 'err';
+        statusEl.textContent = 'SQLite WASM runtime unavailable offline.';
+        return;
+      }
+      try {
+        const SQL = await initSqlJs({
+          locateFile: (file) => 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/' + file
+        });
+        const db = new SQL.Database();
+        const sqlText = ${JSON.stringify(code)}
+          .replace(/SERIAL\\s+PRIMARY\\s+KEY/gi, 'INTEGER PRIMARY KEY AUTOINCREMENT')
+          .replace(/BIGSERIAL\\s+PRIMARY\\s+KEY/gi, 'INTEGER PRIMARY KEY AUTOINCREMENT')
+          .replace(/TIMESTAMPTZ/gi, 'TEXT')
+          .replace(/NUMERIC\\([^)]+\\)/gi, 'REAL')
+          .replace(/VARCHAR\\([^)]+\\)/gi, 'TEXT')
+          .replace(/NOW\\(\\)/gi, 'CURRENT_TIMESTAMP');
+        const results = db.exec(sqlText);
+        statusEl.textContent = 'SQLite execution succeeded (' + results.length + ' result set(s)):';
+        if (results.length === 0) {
+          outEl.innerHTML = '<div style="color:#a1a1aa">Schema/statements executed with 0 returned rows. Add a SELECT query to inspect rows.</div>';
+        } else {
+          for (const res of results) {
+            const table = document.createElement('table');
+            const thead = '<tr>' + res.columns.map(c => '<th>' + c + '</th>').join('') + '</tr>';
+            const tbody = res.values.map(row => '<tr>' + row.map(v => '<td>' + String(v ?? 'NULL') + '</td>').join('') + '</tr>').join('');
+            table.innerHTML = thead + tbody;
+            outEl.appendChild(table);
+          }
+        }
+      } catch (err) {
+        statusEl.className = 'err';
+        statusEl.textContent = 'SQL Error: ' + String(err);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+
+  return {
+    kind: 'html',
+    logs: [],
+    html,
+    durationMs: Math.round(performance.now() - started),
+  };
+}
+
 export async function runInBrowserSandbox(
   code: string,
-  language: string
+  language: string,
+  allFiles: GeneratedFile[] = []
 ): Promise<SandboxExecutionResult> {
   const started = performance.now();
   const lang = language.toLowerCase();
@@ -106,24 +283,22 @@ export async function runInBrowserSandbox(
     return runPythonInSandbox(code, started);
   }
 
+  if (lang === 'sql') {
+    return runSqlInSandbox(code, started);
+  }
+
   if (lang === 'tsx' || lang === 'jsx') {
-    const res = await fetch('/api/transpile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+    const transpiled = await transpileTs(code);
+    if (transpiled.error) {
       return {
         kind: 'console',
         logs: [],
-        error: data.error || 'TSX transpilation failed',
+        error: transpiled.error,
         durationMs: Math.round(performance.now() - started),
       };
     }
-    const data = (await res.json()) as { js: string };
     const compName = detectExportedComponentName(code) ?? 'App';
-    const cleanedJs = stripModuleSyntax(data.js);
+    const cleanedJs = stripModuleSyntax(transpiled.js ?? '');
 
     const html = `<!DOCTYPE html>
 <html>
@@ -166,34 +341,27 @@ export async function runInBrowserSandbox(
       logs: [
         {
           level: 'warn',
-          text: `In-browser sandbox supports JavaScript, TypeScript, Python, React (TSX/JSX), and HTML. Copy or download this ${language.toUpperCase()} file to run it locally.`,
+          text: `In-browser sandbox supports JavaScript, TypeScript, React (TSX/JSX), Python, SQL, and HTML. Copy or export ZIP to run ${language.toUpperCase()} locally.`,
         },
       ],
       durationMs: 0,
     };
   }
 
-  let jsCode = code;
-  if (lang === 'typescript' || lang === 'ts') {
-    const res = await fetch('/api/transpile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      return {
-        kind: 'console',
-        logs: [],
-        error: data.error || 'TypeScript transpilation failed',
-        durationMs: Math.round(performance.now() - started),
-      };
-    }
-    const data = (await res.json()) as { js: string };
-    jsCode = stripModuleSyntax(data.js);
-  } else {
-    jsCode = stripModuleSyntax(jsCode);
+  const bundled = await bundleWithWorkspace(code, lang, allFiles);
+  if (bundled.error) {
+    return {
+      kind: 'console',
+      logs: [],
+      error: bundled.error,
+      durationMs: Math.round(performance.now() - started),
+    };
   }
+
+  const isTestSuite = /\b(describe|it|test)\s*\(/.test(code) && /\bexpect\s*\(/.test(code);
+  const runnableJs = isTestSuite
+    ? `${TEST_HARNESS_PRELUDE}\n${bundled.js ?? ''}\nconst __passed = __testResults.filter(t => t.pass).length;\nconsole.log('---\\nTest Summary: ' + __passed + '/' + __testResults.length + ' passed');`
+    : (bundled.js ?? '');
 
   const workerScript = `
     const logs = [];
@@ -208,7 +376,7 @@ export async function runInBrowserSandbox(
       info: (...args) => logs.push({ level: 'log', text: args.map(serialize).join(' ') }),
     };
     try {
-      const fn = new Function('console', ${JSON.stringify(jsCode)});
+      const fn = new Function('console', ${JSON.stringify(runnableJs)});
       const result = fn(console);
       if (result !== undefined) {
         logs.push({ level: 'log', text: '=> ' + serialize(result) });

@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Archive,
   Check,
   Code2,
   Copy,
@@ -8,10 +9,12 @@ import {
   Eye,
   FileCode2,
   FlaskConical,
+  FolderGit2,
   MessageSquare,
   Mic,
   MicOff,
   Play,
+  Plus,
   Send,
   Settings2,
   ShieldAlert,
@@ -22,6 +25,7 @@ import {
   Volume2,
   VolumeX,
   Wrench,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CodeAnalysis } from '../../src/core/analyzer';
@@ -38,6 +42,7 @@ import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
 import { type ProviderConfig, SettingsModal } from './components/SettingsModal';
 import { runInBrowserSandbox, type SandboxExecutionResult } from './sandboxRunner';
+import { downloadProjectZip } from './zipExport';
 
 interface StreamEntry {
   id: string;
@@ -120,6 +125,64 @@ const LANGUAGES = [
   'bash',
 ];
 
+const DEFAULT_WELCOME_FILES: GeneratedFile[] = [
+  {
+    filename: 'welcome.ts',
+    language: 'typescript',
+    content: [
+      '// CODEONLY // AI — STRICT SOFTWARE ENGINEERING ENGINE',
+      '// Non-coding queries (chat, trivia, prose) are strictly rejected.',
+      '',
+      'export function status(): { mode: string; proseAllowed: boolean } {',
+      '  return { mode: "STRICT_CODE_ONLY", proseAllowed: false };',
+      '}',
+      '',
+      'console.log(status());',
+    ].join('\n'),
+  },
+];
+
+function inferLanguageFromFilename(filename: string): string {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  const map: Record<string, string> = {
+    ts: 'typescript',
+    tsx: 'tsx',
+    js: 'javascript',
+    jsx: 'jsx',
+    py: 'python',
+    sql: 'sql',
+    html: 'html',
+    css: 'css',
+    go: 'go',
+    rs: 'rust',
+    sh: 'bash',
+    json: 'json',
+    md: 'markdown',
+  };
+  return map[ext] ?? 'typescript';
+}
+
+function loadSavedSession(): {
+  files: GeneratedFile[];
+  activeFileIdx: number;
+  stream: StreamEntry[];
+  mode: TaskMode;
+  strictness: StrictnessMode;
+  communicationStyle: CommunicationStyle;
+} | null {
+  try {
+    const raw = localStorage.getItem('codeonly_session_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.files) && parsed.files.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 function loadSavedProviderConfig(): ProviderConfig {
   try {
     const raw = localStorage.getItem('codeonly_provider_config');
@@ -136,18 +199,25 @@ function loadSavedProviderConfig(): ProviderConfig {
 }
 
 export function App() {
+  const savedSession = useRef(loadSavedSession()).current;
   const [prompt, setPrompt] = useState('');
-  const [mode, setMode] = useState<TaskMode>('generate');
-  const [strictness, setStrictness] = useState<StrictnessMode>('pure');
-  const [communicationStyle, setCommunicationStyle] = useState<CommunicationStyle>('pair');
+  const [mode, setMode] = useState<TaskMode>(savedSession?.mode ?? 'generate');
+  const [strictness, setStrictness] = useState<StrictnessMode>(savedSession?.strictness ?? 'pure');
+  const [communicationStyle, setCommunicationStyle] = useState<CommunicationStyle>(
+    savedSession?.communicationStyle ?? 'pair'
+  );
   const [language, setLanguage] = useState('auto');
   const [useActiveContext, setUseActiveContext] = useState(false);
   const [mobileTab, setMobileTab] = useState<'terminal' | 'studio'>('terminal');
 
   const [providerConfig, setProviderConfig] = useState<ProviderConfig>(loadSavedProviderConfig);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
+  const [githubUrl, setGithubUrl] = useState('');
+  const [githubImporting, setGithubImporting] = useState(false);
+  const [githubError, setGithubError] = useState('');
 
-  const [stream, setStream] = useState<StreamEntry[]>([]);
+  const [stream, setStream] = useState<StreamEntry[]>(savedSession?.stream ?? []);
   const [loading, setLoading] = useState(false);
   const [liveGuardrail, setLiveGuardrail] = useState<GuardrailResult | null>(null);
 
@@ -157,23 +227,10 @@ export function App() {
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
-  const [files, setFiles] = useState<GeneratedFile[]>([
-    {
-      filename: 'welcome.ts',
-      language: 'typescript',
-      content: [
-        '// CODEONLY // AI — STRICT SOFTWARE ENGINEERING ENGINE',
-        '// Non-coding queries (chat, trivia, prose) are strictly rejected.',
-        '',
-        'export function status(): { mode: string; proseAllowed: boolean } {',
-        '  return { mode: "STRICT_CODE_ONLY", proseAllowed: false };',
-        '}',
-        '',
-        'console.log(status());',
-      ].join('\n'),
-    },
-  ]);
-  const [activeFileIdx, setActiveFileIdx] = useState(0);
+  const [files, setFiles] = useState<GeneratedFile[]>(
+    savedSession?.files ?? DEFAULT_WELCOME_FILES
+  );
+  const [activeFileIdx, setActiveFileIdx] = useState(savedSession?.activeFileIdx ?? 0);
   const [editable, setEditable] = useState(false);
   const [copied, setCopied] = useState(false);
   const [astAnalysis, setAstAnalysis] = useState<CodeAnalysis | null>(null);
@@ -191,6 +248,24 @@ export function App() {
       // ignore
     }
   }, [providerConfig]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'codeonly_session_v1',
+        JSON.stringify({
+          files,
+          activeFileIdx,
+          stream: stream.slice(-20),
+          mode,
+          strictness,
+          communicationStyle,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [files, activeFileIdx, stream, mode, strictness, communicationStyle]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -289,6 +364,8 @@ export function App() {
           body: JSON.stringify({
             code: activeFile.content,
             language: activeFile.language,
+            filename: activeFile.filename,
+            projectFiles: files,
           }),
         });
         if (res.ok) {
@@ -299,7 +376,7 @@ export function App() {
       }
     }, 220);
     return () => clearTimeout(timer);
-  }, [activeFile?.content, activeFile?.language]);
+  }, [activeFile?.content, activeFile?.language, activeFile?.filename, files]);
 
   const handleModeChange = (nextMode: TaskMode) => {
     setMode(nextMode);
@@ -342,6 +419,7 @@ export function App() {
           language,
           activeCode: shouldIncludeCode ? activeFile?.content : undefined,
           activeFilename: shouldIncludeCode ? activeFile?.filename : undefined,
+          projectFiles: shouldIncludeCode ? files : undefined,
           history,
           provider: providerConfig.provider,
           model: providerConfig.model,
@@ -406,10 +484,54 @@ export function App() {
     setSandboxOpen(true);
     setSandboxRunning(true);
     try {
-      const result = await runInBrowserSandbox(activeFile.content, activeFile.language);
+      const result = await runInBrowserSandbox(activeFile.content, activeFile.language, files);
       setSandboxResult(result);
     } finally {
       setSandboxRunning(false);
+    }
+  };
+
+  const handleAddFile = () => {
+    const rawName = window.prompt('New filename (e.g., utils.ts, query.sql, app.py):', `file${files.length + 1}.ts`);
+    if (!rawName || !rawName.trim()) return;
+    const filename = rawName.trim();
+    const lang = inferLanguageFromFilename(filename);
+    setFiles((prev) => [...prev, { filename, language: lang, content: '' }]);
+    setActiveFileIdx(files.length);
+    setEditable(true);
+    setMobileTab('studio');
+  };
+
+  const handleDeleteFile = (idx: number) => {
+    if (files.length <= 1) return;
+    setFiles((prev) => prev.filter((_, i) => i !== idx));
+    setActiveFileIdx((curr) => (curr >= idx ? Math.max(0, curr - 1) : curr));
+  };
+
+  const handleImportGitHub = async () => {
+    if (!githubUrl.trim() || githubImporting) return;
+    setGithubImporting(true);
+    setGithubError('');
+    try {
+      const res = await fetch('/api/import-github', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: githubUrl.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Import failed');
+      if (Array.isArray(data.files) && data.files.length > 0) {
+        setFiles(data.files as GeneratedFile[]);
+        setActiveFileIdx(0);
+        setUseActiveContext(true);
+        setGithubModalOpen(false);
+        setGithubUrl('');
+        setMobileTab('studio');
+      }
+    } catch (err) {
+      setGithubError(err instanceof Error ? err.message : 'GitHub import failed');
+    } finally {
+      setGithubImporting(false);
     }
   };
 
@@ -942,23 +1064,54 @@ export function App() {
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/30">
             <div className="flex items-center gap-1 overflow-x-auto">
               {files.map((f, idx) => (
-                <button
+                <div
                   key={`${f.filename}-${idx}`}
-                  type="button"
-                  onClick={() => setActiveFileIdx(idx)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono whitespace-nowrap transition ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono whitespace-nowrap transition ${
                     idx === activeFileIdx
                       ? 'bg-zinc-800 text-emerald-300 border border-zinc-700'
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
                   }`}
                 >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  <span>{f.filename}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveFileIdx(idx)}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>{f.filename}</span>
+                  </button>
+                  {files.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFile(idx)}
+                      className="text-zinc-500 hover:text-rose-400 ml-0.5"
+                      title={`Close ${f.filename}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               ))}
+              <button
+                type="button"
+                onClick={handleAddFile}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono text-zinc-400 hover:text-emerald-300 hover:bg-zinc-900 transition"
+                title="Add new file"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setGithubModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-cyan-300 transition"
+                title="Import public GitHub repo or file"
+              >
+                <FolderGit2 className="w-3 h-3" />
+                GitHub
+              </button>
               <button
                 type="button"
                 onClick={handleLoadBuggySample}
@@ -994,6 +1147,15 @@ export function App() {
                 title="Download active file"
               >
                 <Download className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadProjectZip(files)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 transition"
+                title="Export workspace as ZIP"
+              >
+                <Archive className="w-3 h-3" />
+                ZIP
               </button>
               <button
                 type="button"
@@ -1103,6 +1265,60 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={setProviderConfig}
       />
+
+      {githubModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-mono font-semibold text-zinc-100">
+                <FolderGit2 className="w-4 h-4 text-cyan-400" />
+                <span>Import from Public GitHub</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGithubModalOpen(false)}
+                className="text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400">
+              Paste a public repository URL (e.g. <code className="text-zinc-200">owner/repo</code> or{' '}
+              <code className="text-zinc-200">https://github.com/owner/repo</code>) or a single file URL to load into Code Studio.
+            </p>
+            <input
+              type="text"
+              value={githubUrl}
+              onChange={(e) => setGithubUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleImportGitHub();
+              }}
+              placeholder="https://github.com/owner/repo"
+              className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-cyan-500"
+            />
+            {githubError && (
+              <div className="text-xs font-mono text-rose-400">{githubError}</div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGithubModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleImportGitHub}
+                disabled={githubImporting || !githubUrl.trim()}
+                className="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-zinc-950 text-xs font-mono font-bold"
+              >
+                {githubImporting ? 'Importing...' : 'Import Files'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

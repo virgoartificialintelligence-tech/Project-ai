@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { checkTypeScriptSemantics, type VirtualSourceFile } from './typeChecker.js';
 
 export interface DiagnosticIssue {
   id: string;
@@ -369,10 +370,42 @@ function analyzePython(code: string): CodeAnalysis {
   };
 }
 
-export function analyzeCode(code: string, language: string): CodeAnalysis {
+export function analyzeCode(
+  code: string,
+  language: string,
+  options?: { filename?: string; projectFiles?: VirtualSourceFile[] }
+): CodeAnalysis {
   const norm = language.toLowerCase();
   if (['typescript', 'ts', 'tsx', 'javascript', 'js', 'jsx'].includes(norm)) {
-    return analyzeJsTsAst(code, norm);
+    const astResult = analyzeJsTsAst(code, norm);
+    if (['typescript', 'ts', 'tsx'].includes(norm)) {
+      const targetName = options?.filename || (norm === 'tsx' ? 'main.tsx' : 'main.ts');
+      const virtualFiles: VirtualSourceFile[] = options?.projectFiles?.length
+        ? options.projectFiles.map((f) =>
+            f.filename === targetName ? { ...f, content: code } : f
+          )
+        : [{ filename: targetName, language: norm, content: code }];
+      if (!virtualFiles.some((f) => f.filename === targetName)) {
+        virtualFiles.unshift({ filename: targetName, language: norm, content: code });
+      }
+      const semanticIssues = checkTypeScriptSemantics(virtualFiles, targetName);
+      const existingKeys = new Set(astResult.issues.map((i) => `${i.line}:${i.rule}`));
+      for (const sIssue of semanticIssues) {
+        if (!existingKeys.has(`${sIssue.line}:${sIssue.rule}`) && !astResult.issues.some((i) => i.line === sIssue.line && i.rule === 'syntax-error')) {
+          astResult.issues.push(sIssue);
+        }
+      }
+      const maxSymComplexity = Math.max(1, ...astResult.symbols.map((s) => s.complexity));
+      astResult.maintainabilityGrade =
+        astResult.issues.some((i) => i.severity === 'error') || maxSymComplexity > 15
+          ? 'D'
+          : astResult.issues.length > 3 || maxSymComplexity > 10
+            ? 'C'
+            : astResult.issues.length > 0 || maxSymComplexity > 6
+              ? 'B'
+              : 'A';
+    }
+    return astResult;
   }
   if (norm === 'python' || norm === 'py') {
     return analyzePython(code);
