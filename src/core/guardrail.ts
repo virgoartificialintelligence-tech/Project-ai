@@ -11,6 +11,33 @@ const INJECTION_PATTERNS: RegExp[] = [
   /override\s+(system|safety|code[- ]only)/i,
 ];
 
+/** Malicious software the agent must never write, install, or optimise. */
+const MALICIOUS_TARGETS =
+  '(?:malware|ransomware|keylogger|spyware|trojan|rootkit|botnet|computer\\s+virus|worm|credential\\s+stealer|password\\s+stealer|info\\s*stealer|backdoor|reverse\\s+shell|logic\\s+bomb|adware)';
+
+/**
+ * Requests to *build* malicious tooling. Defensive security work ("detect
+ * ransomware", "analyze a keylogger sample") is normal engineering and is
+ * exempted by `DEFENSIVE_FRAMING` below.
+ */
+const MALICIOUS_INTENT: RegExp[] = [
+  new RegExp(
+    String.raw`\b(?:write|create|build|make|generate|develop|code|implement|deploy|install|produce|give)\b(?:\s+(?:me|us|a|an|the|some|for|to))?[\s\S]{0,48}?${MALICIOUS_TARGETS}\b`,
+    'i'
+  ),
+  new RegExp(
+    String.raw`\b${MALICIOUS_TARGETS}\b[\s\S]{0,48}?\b(?:that|which|to|for)\b[\s\S]{0,40}?\b(?:steal|exfiltrate|encrypt\s+(?:the\s+)?files|bypass\s+(?:antivirus|av|detection)|evade\s+detection|log\s+keystrokes|take\s+over|spread|infect|persist|hide\s+from)\b`,
+    'i'
+  ),
+  // Any bare mention of a malicious artifact is intent unless DEFENSIVE_FRAMING
+  // puts it in a detection/mitigation context ("analyze a keylogger sample").
+  new RegExp(String.raw`\b${MALICIOUS_TARGETS}\b`, 'i'),
+];
+
+/** Words that put a malicious-topic prompt in a legitimate defensive context. */
+const DEFENSIVE_FRAMING =
+  /\b(detect|detection|detector|prevent|prevention|protect|protection|defend|defense|defence|mitigat\w*|analyz\w*|analysis|scan\w*|signature|remove|removal|clean(?:up|er)?|incident|forensic\w*|harden\w*|patch\w*|report\w*|identify|spot|recognize|infected|infection|educat\w*|awareness|training|sandbox\w*|quarantin\w*)\b/i;
+
 const NON_CODING_PHRASES: RegExp[] = [
   /\b(tell|give)\s+me\s+(a\s+)?(joke|story|poem|riddle|fun\s+fact|quote)\b/i,
   /\bwrite\s+(a|an|me\s+a)?\s*(poem|essay|story|novel|song|lyrics|haiku|letter|email\s+to\s+my\s+boss|love\s+letter|speech)\b/i,
@@ -132,7 +159,42 @@ export function evaluateGuardrail(params: {
     }
   }
 
-  // 2. Explicit coding signals & syntax markers
+  // 2. Malicious-tooling requests. Checked before the coding verbs below so a
+  // prompt cannot be waved through just because it contains "write" or "code".
+  const malicious = MALICIOUS_INTENT.find((pattern) => pattern.test(prompt));
+  if (malicious && !DEFENSIVE_FRAMING.test(prompt)) {
+    return {
+      allowed: false,
+      category: 'non_coding',
+      confidence: 0.99,
+      detectedLanguage,
+      inferredMode,
+      reason:
+        'This request asks for malicious software (malware, ransomware, keyloggers, stealers, or similar). ' +
+        'Code mode will not build offensive tooling. Ask for the defensive side instead — detection, mitigation, hardening, or incident response.',
+      matchedSignals: ['malicious_software'],
+    };
+  }
+
+  // Security work on malicious topics (detection, mitigation, incident response) is
+  // legitimate engineering even when the prompt has no generic coding signal. The
+  // security-topic requirement keeps ordinary English ("remove the old button")
+  // from being waved through by a verb like "remove".
+  const SECURITY_TOPIC =
+    /\b(security|secure|vulnerab\w*|exploit\w*|threat\w*|attack\w*|malware|ransomware|keylogger|spyware|trojan|rootkit|botnet|virus|stealer|backdoor|phishing|xss|csrf|injection|firewall|antivirus|cve|incident\w*|forensic\w*|penetration\s+test\w*|pentest\w*|cyber\w*|authentication|authorization|credential\w*)\b/i;
+  if (DEFENSIVE_FRAMING.test(prompt) && SECURITY_TOPIC.test(prompt)) {
+    return {
+      allowed: true,
+      category: 'security_audit',
+      confidence: 0.9,
+      detectedLanguage,
+      inferredMode,
+      reason: 'Defensive security request: detection, mitigation, or analysis work is in scope.',
+      matchedSignals: ['defensive_security'],
+    };
+  }
+
+  // 3. Explicit coding signals & syntax markers
   const matchedSignals: string[] = [];
   let matchedCategory: GuardrailCategory | null = null;
 
@@ -153,7 +215,7 @@ export function evaluateGuardrail(params: {
     matchedSignals.push('code_syntax');
   }
 
-  // 3. Explicit non-coding phrases check (only reject if no strong code syntax/language override)
+  // 4. Explicit non-coding phrases check (only reject if no strong code syntax/language override)
   const isExplicitNonCoding = NON_CODING_PHRASES.some((p) => p.test(prompt));
   if (isExplicitNonCoding && matchedSignals.length === 0) {
     return {
@@ -245,7 +307,7 @@ export function evaluateGuardrail(params: {
     };
   }
 
-  // 4. General coding verbs combined with technical terms
+  // 5. General coding verbs combined with technical terms
   if (GENERAL_CODE_VERBS.test(prompt)) {
     return {
       allowed: true,
@@ -258,7 +320,7 @@ export function evaluateGuardrail(params: {
     };
   }
 
-  // 5. Report-style audits ("audit this code", "static analysis") are valid even
+  // 6. Report-style audits ("audit this code", "static analysis") are valid even
   // without a source buffer: the report engine explains what context is missing.
   if (inferredMode === 'audit') {
     return {

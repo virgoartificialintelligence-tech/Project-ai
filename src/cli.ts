@@ -126,13 +126,33 @@ async function executePrompt(prompt: string, opts: Omit<CliOptions, 'prompt'>): 
     console.error(`[Pair] ${res.communication.message}`);
   }
 
+  // Report verification on stderr so piped stdout stays clean for code output.
+  const healed = res.intelligence?.healedIssues ?? 0;
+  if (healed > 0) {
+    console.error(`// Self-heal: ${healed} fix(es) confirmed by re-analysis`);
+  }
+  if (res.intelligence?.unhealedIssues) {
+    console.error(
+      `// Self-heal: ${res.intelligence.unhealedIssues} fixable issue(s) remain — review before use`
+    );
+  }
+  if (res.verification) {
+    console.error(`// Verification: ${res.verification.status}`);
+    for (const check of res.verification.checks) {
+      if (check.status === 'failed' || check.status === 'warned') {
+        console.error(`//   ${check.status} ${check.name}: ${check.detail}`);
+      }
+    }
+  }
+
   if (opts.write && opts.filePath && res.files[0]) {
     fs.writeFileSync(path.resolve(opts.filePath), res.files[0].content, 'utf8');
     console.error(`// Wrote updated code to ${opts.filePath}`);
   }
 
   console.log(res.rawCode);
-  return true;
+  // A blocking verification failure means the output is unusable: non-zero exit.
+  return !(res.verification?.blocking ?? false);
 }
 
 async function main() {

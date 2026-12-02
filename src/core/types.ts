@@ -1,4 +1,5 @@
 import type { CodeAnalysis } from './analyzer.js';
+import type { VerificationResult } from './verifier.js';
 
 export type TaskMode =
   | 'generate'
@@ -115,10 +116,16 @@ export interface GenerateResponse {
   primaryLanguage: string;
   refusal?: string;
   analysis?: CodeAnalysis;
+  /** Static verification of the generated output (parse, types, intent). */
+  verification?: VerificationResult;
   intelligence?: {
     intent: string;
     steps: string[];
+    /** Verified fixes only: issues that re-analysis confirmed are gone. */
     healedIssues: number;
+    healRounds?: number;
+    /** Fixable issues that healing could not resolve. */
+    unhealedIssues?: number;
   };
   communication?: CommunicationPayload;
   metrics: {

@@ -36,6 +36,42 @@ export const PROVIDER_TYPES: readonly ProviderType[] = [
   'openai-compatible',
 ];
 
+/**
+ * Languages the analyzers, enforcers, and comment-token logic actually support.
+ * An arbitrary string used to reach `getCommentPrefix`, file naming, and the
+ * sandbox, so unknown values are rejected instead of silently producing
+ * mistyped output.
+ */
+export const SUPPORTED_LANGUAGES = [
+  'auto',
+  'typescript',
+  'ts',
+  'tsx',
+  'javascript',
+  'js',
+  'jsx',
+  'python',
+  'py',
+  'sql',
+  'go',
+  'rust',
+  'java',
+  'cpp',
+  'c',
+  'html',
+  'css',
+  'bash',
+  'sh',
+  'shell',
+  'dockerfile',
+  'json',
+  'yaml',
+  'yml',
+  'markdown',
+  'md',
+  'text',
+] as const;
+
 export const MAX_PROMPT_LENGTH = 24_000;
 export const MAX_STRING_FIELD_LENGTH = 2_000_000;
 
@@ -49,15 +85,21 @@ function asRecord(value: unknown, label: string): Record<string, unknown> {
 function optionalEnum<T extends string>(
   value: unknown,
   allowed: readonly T[],
-  field: string
+  field: string,
+  options: { caseInsensitive?: boolean } = {}
 ): T | undefined {
   if (value === undefined || value === null || value === '') return undefined;
-  if (typeof value !== 'string' || !allowed.includes(value as T)) {
+  // Only language names are case/whitespace normalized ("TypeScript", " SQL ").
+  // Modes, providers, and strictness stay exact so `mode: "FIX"` cannot slip
+  // past equality checks downstream.
+  const normalized =
+    typeof value === 'string' && options.caseInsensitive ? value.trim().toLowerCase() : value;
+  if (typeof normalized !== 'string' || !allowed.includes(normalized as T)) {
     throw new RequestError(
       `Invalid payload: ${field} must be one of ${allowed.join(', ')} (received ${JSON.stringify(value)}).`
     );
   }
-  return value as T;
+  return normalized as T;
 }
 
 function optionalString(value: unknown, field: string): string | undefined {
@@ -135,7 +177,7 @@ export function parseGenerateRequest(body: unknown): GenerateRequest {
     mode: optionalEnum(raw.mode, TASK_MODES, 'mode'),
     strictness: optionalEnum(raw.strictness, STRICTNESS_MODES, 'strictness'),
     communicationStyle: optionalEnum(raw.communicationStyle, COMMUNICATION_STYLES, 'communicationStyle'),
-    language: optionalString(raw.language, 'language'),
+    language: optionalEnum(raw.language, SUPPORTED_LANGUAGES, 'language', { caseInsensitive: true }),
     activeCode: optionalString(raw.activeCode, 'activeCode'),
     activeFilename: optionalString(raw.activeFilename, 'activeFilename'),
     projectFiles: normalizeProjectFiles(raw.projectFiles),
