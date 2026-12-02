@@ -37,7 +37,7 @@ export function SettingsModal({ open, config, defaultModels, onClose, onSave }: 
           <div className="flex items-center gap-2.5">
             <Cpu className="w-4 h-4 text-emerald-400" />
             <h2 className="text-sm font-semibold tracking-tight text-zinc-100">
-              Inference Provider & Model
+              Model settings
             </h2>
           </div>
           <button

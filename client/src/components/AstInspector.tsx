@@ -20,38 +20,34 @@ export function AstInspector({ analysis, onAutoFix, fixing }: AstInspectorProps)
 
   if (!analysis) return null;
 
-  const fixableCount = analysis.issues.filter((i) => i.fixable).length;
+  const fixableCount = analysis.issues.filter((issue) => issue.fixable).length;
 
   return (
-    <div className="border-t border-zinc-800/80 bg-zinc-900/40 text-xs font-mono">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+    <div className="border-t border-zinc-800/80 bg-zinc-950 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-2 text-zinc-300 hover:text-white transition"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          className="inline-flex items-center gap-2 text-zinc-300 transition hover:text-white"
         >
-          <Activity className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="text-[11px]">AST INSPECTOR</span>
-          <span
-            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${GRADE_STYLE[analysis.maintainabilityGrade]}`}
-          >
-            GRADE {analysis.maintainabilityGrade}
-          </span>
-          <span className="text-[11px] text-zinc-400">
-            C={analysis.totalComplexity} · {analysis.symbols.length} symbols
+          <Activity className="h-3.5 w-3.5 text-emerald-400" />
+          <span className="font-medium text-zinc-200">Code health</span>
+          <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${GRADE_STYLE[analysis.maintainabilityGrade]}`}>
+            Grade {analysis.maintainabilityGrade}
           </span>
           {analysis.issues.length === 0 ? (
             <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-              <CheckCircle2 className="w-3 h-3" />
-              0 issues
+              <CheckCircle2 className="h-3 w-3" />
+              No issues
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
-              <ShieldAlert className="w-3 h-3" />
+              <ShieldAlert className="h-3 w-3" />
               {analysis.issues.length} issue{analysis.issues.length > 1 ? 's' : ''}
             </span>
           )}
-          {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
 
         {fixableCount > 0 && (
@@ -59,24 +55,24 @@ export function AstInspector({ analysis, onAutoFix, fixing }: AstInspectorProps)
             type="button"
             onClick={onAutoFix}
             disabled={fixing}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] transition"
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
           >
-            <Wrench className="w-3 h-3" />
-            Auto-Fix ({fixableCount})
+            <Wrench className="h-3 w-3" />
+            Fix issues
           </button>
         )}
       </div>
 
       {expanded && (
-        <div className="px-3 pb-2.5 pt-1 border-t border-zinc-800/60 space-y-2 max-h-40 overflow-y-auto">
+        <div className="max-h-40 space-y-2 overflow-y-auto border-t border-zinc-800/60 px-4 pb-3 pt-2">
           {analysis.symbols.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
-              {analysis.symbols.map((sym, idx) => (
+              {analysis.symbols.map((symbol, index) => (
                 <span
-                  key={`${sym.name}-${idx}`}
-                  className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-300"
+                  key={`${symbol.name}-${index}`}
+                  className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300"
                 >
-                  <span className="text-emerald-400">{sym.kind}</span> {sym.name} (L{sym.line}, C:{sym.complexity})
+                  <span className="text-emerald-400">{symbol.kind}</span> {symbol.name} (line {symbol.line})
                 </span>
               ))}
             </div>
@@ -87,20 +83,20 @@ export function AstInspector({ analysis, onAutoFix, fixing }: AstInspectorProps)
               {analysis.issues.map((issue) => (
                 <div
                   key={issue.id}
-                  className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-[11px] ${
+                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
                     issue.severity === 'error'
-                      ? 'bg-rose-950/30 border-rose-500/30 text-rose-200'
-                      : 'bg-amber-950/20 border-amber-500/30 text-amber-200'
+                      ? 'border-rose-500/30 bg-rose-950/30 text-rose-200'
+                      : 'border-amber-500/30 bg-amber-950/20 text-amber-200'
                   }`}
                 >
                   {issue.severity === 'error' ? (
-                    <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
                   ) : (
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                   )}
                   <div>
-                    <span className="text-zinc-400 mr-1.5">L{issue.line}</span>
-                    <span className="font-semibold mr-1.5">[{issue.rule}]</span>
+                    <span className="mr-1.5 text-zinc-400">Line {issue.line}</span>
+                    <span className="mr-1.5 font-semibold">[{issue.rule}]</span>
                     <span>{issue.message}</span>
                   </div>
                 </div>

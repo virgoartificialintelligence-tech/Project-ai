@@ -51,7 +51,7 @@ export function CodeViewer({ code, language, editable, issues = [], onChange }: 
         onChange={(e) => onChange(e.target.value)}
         spellCheck={false}
         className="code-editor w-full h-full resize-none bg-zinc-950 text-zinc-100 p-4 text-[13px] leading-6 focus:outline-none"
-        placeholder="// Paste or write code here, then use Fix / Refactor / Tests / Audit / Comment-Explain..."
+        placeholder="Write or paste your code here…"
       />
     );
   }
