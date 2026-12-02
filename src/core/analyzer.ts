@@ -242,6 +242,19 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           fixable: false,
         });
       }
+      if (
+        op === ts.SyntaxKind.EqualsToken &&
+        (/(?:\.__proto__|\[['"`]__proto__['"`]\]|\.constructor\.prototype)/.test(node.left.getText(sourceFile)))
+      ) {
+        issues.push({
+          id: `proto-pollution-${getLine(node.getStart(sourceFile))}`,
+          severity: 'error',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'prototype-pollution',
+          message: 'Mutating `__proto__` or `constructor.prototype` risks prototype pollution across object instances.',
+          fixable: false,
+        });
+      }
     } else if (ts.isCallExpression(node)) {
       const exprText = node.expression.getText(sourceFile);
       if (exprText === 'eval' || exprText === 'Function') {
@@ -323,6 +336,93 @@ function analyzeJsTsAst(code: string, language: string): CodeAnalysis {
           fixable: false,
         });
       }
+      if (
+        /(?:^|\.)createHash$/.test(exprText) &&
+        node.arguments[0] &&
+        ts.isStringLiteral(node.arguments[0]) &&
+        /^(?:md5|sha1)$/i.test(node.arguments[0].text)
+      ) {
+        issues.push({
+          id: `weak-crypto-${getLine(node.getStart(sourceFile))}`,
+          severity: 'warning',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'weak-crypto',
+          message: `Weak cryptographic digest \`${node.arguments[0].text}\` detected; prefer \`sha256\` or \`sha512\`.`,
+          fixable: false,
+        });
+      }
+      if (exprText === 'Math.random') {
+        let cur: ts.Node | undefined = node.parent;
+        let isSecurityContext = false;
+        while (cur) {
+          if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) {
+            if (/(?:token|secret|password|nonce|salt|apikey|otp|session|csrf)/i.test(cur.name.text)) {
+              isSecurityContext = true;
+              break;
+            }
+          } else if (ts.isFunctionDeclaration(cur) && cur.name) {
+            if (/(?:token|secret|password|nonce|salt|apikey|otp|session|csrf)/i.test(cur.name.text)) {
+              isSecurityContext = true;
+              break;
+            }
+          }
+          cur = cur.parent;
+        }
+        if (isSecurityContext) {
+          issues.push({
+            id: `insecure-random-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'insecure-random',
+            message: '`Math.random()` is not cryptographically secure; use `crypto.randomBytes()` or `crypto.randomUUID()` for tokens and secrets.',
+            fixable: false,
+          });
+        }
+      }
+      if (
+        /(?:^|\.)(?:readFile|readFileSync|writeFile|writeFileSync|unlink|unlinkSync|sendFile)$/.test(exprText) &&
+        node.arguments[0]
+      ) {
+        const argText = node.arguments[0].getText(sourceFile);
+        const isInterpolatedOrConcat =
+          (ts.isTemplateExpression(node.arguments[0]) && node.arguments[0].templateSpans.length > 0) ||
+          (ts.isBinaryExpression(node.arguments[0]) && node.arguments[0].operatorToken.kind === ts.SyntaxKind.PlusToken);
+        if (isInterpolatedOrConcat && /(?:\breq\.|\bparams\.|\bquery\.|\.\.\/)/.test(argText)) {
+          issues.push({
+            id: `path-traversal-${getLine(node.getStart(sourceFile))}`,
+            severity: 'error',
+            line: getLine(node.getStart(sourceFile)),
+            rule: 'path-traversal',
+            message: 'Filesystem path is constructed from untrusted request input; normalize with `path.resolve` and verify it stays inside the base directory.',
+            fixable: false,
+          });
+        }
+      }
+      if (
+        exprText === 'JSON.parse' &&
+        node.arguments[0] &&
+        ts.isCallExpression(node.arguments[0]) &&
+        node.arguments[0].expression.getText(sourceFile) === 'JSON.stringify' &&
+        enclosingLoop(node)
+      ) {
+        issues.push({
+          id: `json-clone-in-loop-${getLine(node.getStart(sourceFile))}`,
+          severity: 'warning',
+          line: getLine(node.getStart(sourceFile)),
+          rule: 'json-clone-in-loop',
+          message: '`JSON.parse(JSON.stringify(...))` inside a loop performs repeated serialization; hoist or clone only modified fields.',
+          fixable: false,
+        });
+      }
+    } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'RegExp' && enclosingLoop(node)) {
+      issues.push({
+        id: `regex-in-loop-${getLine(node.getStart(sourceFile))}`,
+        severity: 'warning',
+        line: getLine(node.getStart(sourceFile)),
+        rule: 'regex-in-loop',
+        message: 'Compiling `new RegExp(...)` inside a loop repeats pattern compilation on every iteration; hoist it outside the loop.',
+        fixable: false,
+      });
     } else if (ts.isNewExpression(node) && node.expression.getText(sourceFile) === 'Function') {
       issues.push({
         id: `eval-constructor-${getLine(node.getStart(sourceFile))}`,

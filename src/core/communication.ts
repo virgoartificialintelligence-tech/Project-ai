@@ -351,7 +351,10 @@ export function synthesizeRealtimeCommsCode(
   }
 
   // Webhook / Multi-Channel Notification Dispatcher
-  if (/\b(webhook|notification\s+(service|dispatcher)|slack\s+bot|email\s+sender)\b/.test(p)) {
+  if (
+    /\b(webhook|notification\s+(service|dispatcher)|slack\s+bot|email\s+sender)\b/.test(p) &&
+    !/\b(hmac|verify\s+signature|signature\s+verification|webhook\s+signature)\b/.test(p)
+  ) {
     return {
       rawOutput: [
         '```typescript',

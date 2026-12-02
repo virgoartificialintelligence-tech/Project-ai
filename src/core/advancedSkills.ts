@@ -51,12 +51,18 @@ const SECURITY_RULES = new Set([
   'command-injection',
   'unsafe-yaml-load',
   'unsafe-pickle-load',
+  'prototype-pollution',
+  'weak-crypto',
+  'insecure-random',
+  'path-traversal',
 ]);
 
 const PERFORMANCE_RULES = new Set([
   'nested-loop',
   'await-in-loop',
   'sort-in-loop',
+  'regex-in-loop',
+  'json-clone-in-loop',
   'select-star',
 ]);
 
@@ -79,9 +85,15 @@ const RECOMMENDATIONS: Record<string, string> = {
   'command-injection': 'Pass arguments as an array to a safe process API; avoid shell interpolation.',
   'unsafe-yaml-load': 'Use yaml.safe_load for untrusted YAML input.',
   'unsafe-pickle-load': 'Do not unpickle untrusted data; use a data-only serialization format.',
+  'prototype-pollution': 'Never write untrusted keys to `__proto__` or `constructor.prototype`; use `Map` or `Object.create(null)` and reject prototype keys.',
+  'weak-crypto': 'Replace broken digests (`md5`, `sha1`) with `sha256`, `sha512`, or `scrypt`/`argon2` for password hashing.',
+  'insecure-random': 'Use `crypto.randomBytes()` or `crypto.randomUUID()` instead of `Math.random()` for security-sensitive values.',
+  'path-traversal': 'Resolve paths against an allowlisted base directory with `path.resolve` and verify the resolved path starts with the base prefix.',
   'nested-loop': 'Check whether an index, map, set, or precomputed lookup can reduce repeated comparisons.',
   'await-in-loop': 'If iterations are independent, run bounded concurrent work with Promise.all; otherwise keep the ordering explicit.',
   'sort-in-loop': 'Move sorting outside the loop or sort once and reuse the result.',
+  'regex-in-loop': 'Compile the regular expression once outside the loop and reuse the compiled RegExp instance.',
+  'json-clone-in-loop': 'Move deep cloning out of hot loops or use shallow copies of only the fields that change.',
   'select-star': 'Select only the columns the caller needs and verify the query plan uses appropriate indexes.',
 };
 
