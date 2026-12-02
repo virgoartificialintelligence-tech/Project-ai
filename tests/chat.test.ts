@@ -77,13 +77,73 @@ describe('general-purpose assistant chat', () => {
     expect(request.systemInstruction.parts[0].text).toMatch(/general-purpose AI assistant/i);
   });
 
-  it('explains that the built-in coding engine cannot answer general chat', async () => {
+  it('answers chat offline with the built-in responder when no provider is configured', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(runChatAssistant({ prompt: 'Tell me a joke.', provider: 'local' }))
-      .rejects.toThrow(/built-in local engine.*code-only synthesizer/i);
+    const greeting = await runChatAssistant({ prompt: 'Hello', provider: 'local' });
+    expect(greeting.content).toMatch(/built-in assistant/i);
+    expect(greeting.model).toBe('offline-responder-v1');
+
+    const maths = await runChatAssistant({ prompt: 'what is 12 * (3 + 4)?', provider: 'local' });
+    expect(maths.content).toContain('**84**');
+
+    // The default provider is `local`, so an unconfigured install must not throw.
+    const defaulted = await runChatAssistant({ prompt: '18% of 250' });
+    expect(defaulted.provider).toBe('local');
+    expect(defaulted.content).toContain('**45**');
+
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('says plainly when a question needs a real model instead of inventing an answer', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await runChatAssistant({ prompt: 'What is the capital of France?', provider: 'local' });
+    expect(response.content).toMatch(/cannot answer that one/i);
+    expect(response.content).toMatch(/free/i);
+    // No invented answer, and no network request dressed up as one.
+    expect(response.content).not.toMatch(/paris/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers general chat through the keyless free provider without any key', async () => {
+    const fetchMock = mockFetch({ choices: [{ message: { content: 'Hello from the free endpoint.' } }] });
+
+    const response = await runChatAssistant({
+      prompt: 'Explain recursion briefly.',
+      provider: 'free',
+      history: [{ role: 'user', content: 'I am learning to program.' }],
+    });
+
+    expect(response.content).toBe('Hello from the free endpoint.');
+    expect(response.provider).toBe('free');
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe('https://text.pollinations.ai/openai');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    const request = JSON.parse(String(init?.body));
+    expect(request.model).toBe('openai');
+    expect(request.messages[0].content).toMatch(/general-purpose AI assistant/i);
+    expect(request.messages.at(-1)).toEqual({ role: 'user', content: 'Explain recursion briefly.' });
+  });
+
+  it('turns a free-endpoint rate limit into an actionable message', async () => {
+    mockFetch({ error: 'one request at a time' }, 402);
+
+    await expect(runChatAssistant({ prompt: 'Hello', provider: 'free' }))
+      .rejects.toThrow(/shared rate limit/i);
+  });
+
+  it('reports an unreachable free endpoint clearly', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }));
+
+    await expect(runChatAssistant({ prompt: 'Hello', provider: 'free' }))
+      .rejects.toThrow(/could not reach the free chat endpoint/i);
   });
 
   it('rejects empty or oversized messages before contacting a provider', async () => {

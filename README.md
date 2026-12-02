@@ -9,9 +9,14 @@ A general-purpose AI chat assistant alongside a guarded software-engineering wor
 ## Features
 
 - **General assistant chat (`/api/chat`)**: Handles everyday questions, explanations, brainstorming, writing, planning, and software topics. Chat responses stay in the conversation and never overwrite workspace files.
-- **Multiple model providers**: OpenAI, Anthropic, Google Gemini, Ollama, and OpenAI-compatible endpoints can power both chat and coding workflows. Configure a provider, model, API key, or base URL in Settings.
-  - The **Built-in Local Engine** is a zero-setup coding synthesizer and static fixer. It does not provide general-purpose chat.
-  - Ollama can run without a cloud key; choose a general-purpose model for chat if the configured model is code-specialized.
+- **Chat works with no API key at all.** Chat is never blocked behind a provider: every mode below answers with zero configuration.
+  - **Built-in offline responder (default, no key, no network).** A deterministic engine ships in the app and answers exactly what it can: arithmetic (`(17 * 3 + 4) / 5`, `18% of 250`, `sqrt(144)`), unit and temperature conversion (`12 km to miles`, `98.6 f to c`), date and time, text questions (`how many words in "..."`, `reverse "..."`, palindromes), a real static walk-through of pasted code (symbols, complexity, findings), small talk, and around forty stable technical topics (HTTP, DNS, Git, Big-O, closures, TLS, containers, …). When a question needs a language model — current events, opinions, open-ended writing — it says so plainly instead of inventing an answer.
+  - **`free` provider (no key, no sign-up).** General chat through the public, CORS-enabled, OpenAI-compatible endpoint at `text.pollinations.ai`, so the static build can call it straight from the browser. Best-effort: one request at a time per network and a daily cap. Prompts go to that third party, which the UI states next to the setting.
+  - **Ollama** runs entirely offline once a model is pulled, and needs no key either.
+- **Multiple model providers**: OpenAI, Anthropic, Google Gemini, Ollama, OpenAI-compatible endpoints, and the keyless `free` option can power both chat and coding workflows. Configure a provider, model, API key, or base URL in Settings.
+  - The **Built-in Local Engine** is a zero-setup coding synthesizer and static fixer. It also serves general chat through the offline responder above; it never claims to be a language model.
+  - If a selected cloud or `free` provider fails, chat falls back to the offline responder for that turn and labels the reply with the reason, so a turn never dead-ends.
+  - Coding requests use a model only when a real provider is configured; `free` is a chat model and is routed to the built-in engine for code work, which keeps the code-only contract intact.
 - **Guarded coding workflow (`/api/generate`)**: Preserves code generation, debugging, refactoring, tests, explanations, and specialist reports. Coding requests still pass through the code-intent guardrail and code-only output enforcer.
 - **Self-evolution (closed loop)**: Every completed run is recorded as an outcome sample (verified fixes, repair rounds, rejected rewrites, remaining issues, stuck rules, context pressure, model calls) **plus the ids of the learned rules that shaped it**. From that history the agent derives a small set of **behaviour rules** and applies them to later runs — shrinking the context budget for a provider that keeps failing, always including shared type files, spending an extra deterministic heal round, asking for minimal edits when rewrites keep being rejected, and warning the model about the rule that survives repair most often.
 
@@ -52,7 +57,7 @@ Static hosting means there is no server to hold credentials. The trade-offs are 
 
 - **API keys live in the browser** and go straight to the provider. No server exists to hold them, so the `process.env` fallback described below simply never runs here. Use a scoped or disposable key.
 - **No shared rate limiting.** `rateGuard` runs per-browser, so it cannot stop abuse across users.
-- **Provider CORS applies.** Your browser calls the provider directly, so the provider must allow browser-origin requests (OpenAI, Anthropic, and Gemini do; some self-hosted endpoints do not).
+- **Provider CORS applies.** Your browser calls the provider directly, so the provider must allow browser-origin requests (OpenAI, Anthropic, Gemini, and the keyless `free` endpoint do; some self-hosted endpoints do not).
 - **GitHub import is subject to GitHub's CORS policy** for the raw-content endpoints.
 
 The Vercel deployment keeps the server-side model (keys on the server, real rate limiting) and is unaffected by these limits.
@@ -68,11 +73,11 @@ npm run dev
 
 No environment variables are required: the built-in local engine runs offline, and provider keys can be entered in **Settings**. To keep keys out of the browser instead, copy `.env.example` to `.env` and set them for the server.
 
-Open the live preview (default port `5173`). Use **Chat** for general questions or select a code task to send work through the coding pipeline. Chat requires a configured chat-capable model; the built-in local engine remains available for coding without an API key.
+Open the live preview (default port `5173`). Use **Chat** for general questions or select a code task to send work through the coding pipeline. Neither needs an API key: chat answers offline out of the box, and the built-in local engine handles coding. Add a provider only if you want a full language model.
 
 ### Configure a provider
 
-Open **Settings** and select OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible endpoint. Enter an API key when required. Provider settings are stored in the browser; API keys are sent to the server only with the request. For Ollama, configure a server URL reachable from the app server and select a model appropriate to the task.
+Nothing has to be configured. If you want open-ended conversation, open **Settings** and pick either **Free (no key)** — a shared public endpoint with no sign-up — or OpenAI, Anthropic, Gemini, Ollama, or an OpenAI-compatible endpoint with your own credentials. Enter an API key only where one is required. Provider settings are stored in the browser; API keys are sent to the server only with the request. For Ollama, configure a server URL reachable from the app server and select a model appropriate to the task.
 
 Alternatively, when running the server, set the key in the environment instead of the browser — copy `.env.example` to `.env` and fill in `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and/or `GEMINI_API_KEY`. A key sent from the browser **wins** over the environment fallback, and the static build has no environment to read.
 
@@ -85,7 +90,11 @@ npm run cli -- "Write a binary search function in Python"
 # Run a task against a file; --write saves the result back
 npm run cli -- --mode fix --file src/app.ts "Fix the off-by-one loop"
 
-# General chat through a configured provider (local engine is code-only)
+# General chat with no key at all (built-in offline responder)
+npm run cli -- --chat "what is 18% of 250"
+
+# General chat through a keyless public endpoint, or a configured provider
+npm run cli -- --chat --provider free "Explain event sourcing"
 npm run cli -- --chat --provider openai "Explain event sourcing"
 
 # Interactive code-focused REPL

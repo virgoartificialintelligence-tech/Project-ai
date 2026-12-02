@@ -1,6 +1,8 @@
 import { renderContext, selectContext, type ContextSelection } from './context.js';
 import { ProviderError, RequestError } from './errors.js';
+import { callFreeChatEndpoint, FREE_MODEL } from './freeChat.js';
 import { runLocalEngineWithTrace } from './localEngine.js';
+import { answerOffline } from './offlineChat.js';
 import { buildSystemPrompt } from './prompts.js';
 import type { ChatRequest, CommunicationStyle, ConversationTurn, ProviderType, StrictnessMode, TaskMode } from './types.js';
 
@@ -37,6 +39,7 @@ export interface ProviderCallResult {
 
 export const DEFAULT_MODELS: Record<ProviderType, string> = {
   local: 'codeonly-local-v1',
+  free: FREE_MODEL,
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
   gemini: 'gemini-2.0-flash',
@@ -220,7 +223,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || envKey('OPENAI_API_KEY');
     if (!apiKey) {
-      throw new RequestError(`Missing API key for ${provider}. Provide an API key in Settings or switch to Built-in Local Engine.`);
+      throw new RequestError(`Missing API key for ${provider}. Provide an API key in Settings, or switch to the Built-in Local Engine for offline code.`);
     }
     const base = (params.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
     const messages = [
@@ -256,7 +259,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'anthropic') {
     const apiKey = params.apiKey?.trim() || envKey('ANTHROPIC_API_KEY');
     if (!apiKey) {
-      throw new RequestError('Missing Anthropic API key. Provide one in Settings or switch to Built-in Local Engine.');
+      throw new RequestError('Missing Anthropic API key. Provide one in Settings, or switch to the Built-in Local Engine for offline code.');
     }
     const base = (params.baseUrl?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
     const messages = [
@@ -294,7 +297,7 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   if (provider === 'gemini') {
     const apiKey = params.apiKey?.trim() || envKey('GEMINI_API_KEY');
     if (!apiKey) {
-      throw new RequestError('Missing Gemini API key. Provide one in Settings or switch to Built-in Local Engine.');
+      throw new RequestError('Missing Gemini API key. Provide one in Settings, or switch to the Built-in Local Engine for offline code.');
     }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await providerFetch('Gemini', url, {
@@ -357,11 +360,6 @@ const GENERAL_CHAT_SYSTEM_PROMPT = [
 export async function callChatProvider(params: ChatRequest): Promise<ProviderCallResult> {
   const provider = params.provider ?? 'local';
   const modelUsed = params.model?.trim() || DEFAULT_MODELS[provider];
-  if (provider === 'local') {
-    throw new ProviderError(
-      'General chat is not supported by the Built-in Local Engine, which is a code-only synthesizer. Choose OpenAI, Anthropic, Gemini, a general-purpose Ollama model, or an OpenAI-compatible provider in Settings.'
-    );
-  }
 
   const history = (params.history ?? []).slice(-12);
   const messages = [
@@ -370,10 +368,22 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
     { role: 'user' as const, content: params.prompt },
   ];
 
+  if (provider === 'free') {
+    const result = await callFreeChatEndpoint({ messages, model: modelUsed });
+    return { rawOutput: result.content, modelUsed: result.modelUsed };
+  }
+
+  if (provider === 'local') {
+    // No key, no model, no network: the offline responder answers what it can
+    // answer exactly and refuses the rest instead of inventing an answer.
+    const offline = answerOffline({ prompt: params.prompt, history });
+    return { rawOutput: offline.content, modelUsed: 'offline-responder-v1', intent: offline.intent };
+  }
+
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || envKey('OPENAI_API_KEY');
     if (!apiKey) {
-      throw new RequestError(`Missing API key for ${provider}. Add one in Settings or select a configured local model.`);
+      throw new RequestError(`Missing API key for ${provider}. Add one in Settings, or choose the key-free 'free' provider.`);
     }
     const base = (params.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
     const res = await providerFetch(provider, `${base}/chat/completions`, {
@@ -397,7 +407,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   if (provider === 'anthropic') {
     const apiKey = params.apiKey?.trim() || envKey('ANTHROPIC_API_KEY');
     if (!apiKey) {
-      throw new RequestError('Missing Anthropic API key. Add one in Settings or select a configured local model.');
+      throw new RequestError('Missing Anthropic API key. Add one in Settings, or choose the key-free `free` provider.');
     }
     const base = (params.baseUrl?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
     const res = await providerFetch('Anthropic', `${base}/messages`, {
@@ -428,7 +438,7 @@ export async function callChatProvider(params: ChatRequest): Promise<ProviderCal
   if (provider === 'gemini') {
     const apiKey = params.apiKey?.trim() || envKey('GEMINI_API_KEY');
     if (!apiKey) {
-      throw new RequestError('Missing Gemini API key. Add one in Settings or select a configured local model.');
+      throw new RequestError('Missing Gemini API key. Add one in Settings, or choose the key-free `free` provider.');
     }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const contents = [

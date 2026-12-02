@@ -20,6 +20,7 @@ export type CommunicationStyle = 'strict' | 'pair';
 
 export type ProviderType =
   | 'local'
+  | 'free'
   | 'openai'
   | 'anthropic'
   | 'gemini'
@@ -204,4 +205,11 @@ export interface ChatResponse {
   provider: ProviderType;
   model: string;
   durationMs: number;
+  /**
+   * True when the provider the user selected failed and the offline responder
+   * answered instead, so the reply is shown with the reason attached rather than
+   * presented as if it came from the chosen model.
+   */
+  degraded?: boolean;
+  degradedReason?: string;
 }

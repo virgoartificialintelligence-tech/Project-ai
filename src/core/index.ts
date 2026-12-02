@@ -76,7 +76,11 @@ export async function runCodeOnlyAI(
   };
   emit({ stage: 'guardrail', message: 'Checking the request against the guardrail', progress: 0.05 });
   const communicationStyle = request.communicationStyle ?? 'strict';
-  const provider = request.provider ?? 'local';
+  // The keyless `free` provider is a general chat model, not a coder: it would
+  // bypass the coding guardrail and drift into prose. Coding work therefore uses
+  // the provider only when it can actually be held to the code-only contract.
+  const requestedProvider = request.provider ?? 'local';
+  const provider = requestedProvider === 'free' ? 'local' : requestedProvider;
 
   const guardrail = evaluateGuardrail({
     prompt: request.prompt,
