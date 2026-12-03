@@ -1,4 +1,4 @@
-import { renderContext, selectContext, type ContextSelection } from './context.js';
+import { estimateTokens, renderContext, selectContext, type ContextSelection } from './context.js';
 import { ProviderError, RequestError } from './errors.js';
 import { callFreeChatEndpoint, FREE_MODEL } from './freeChat.js';
 import { runLocalEngineWithTrace } from './localEngine.js';
@@ -26,6 +26,10 @@ export interface ProviderCallParams {
   preferTypeFiles?: boolean;
   /** Extra guidance appended to the system prompt by the evolution rules. */
   guidance?: string;
+  /** High-level concepts adapted from an explicitly supplied reference repo. */
+  referenceGuidance?: string;
+  /** Deterministic local-engine trigger phrases derived from those concepts. */
+  referenceLocalHints?: string[];
 }
 
 export interface ProviderCallResult {
@@ -175,6 +179,9 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
   const modelUsed = params.model?.trim() || DEFAULT_MODELS[provider];
 
   if (provider === 'local') {
+    const referenceHints = (params.referenceLocalHints ?? [])
+      .filter((hint) => !params.prompt.toLowerCase().includes(hint.toLowerCase()))
+      .slice(0, 2);
     const localResult = runLocalEngineWithTrace({
       prompt: params.prompt,
       mode: params.mode,
@@ -183,6 +190,8 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
       activeCode: params.activeCode,
       activeFilename: params.activeFilename,
       projectFiles: params.projectFiles,
+      // Cues steer deterministic routing only; no reference source is passed.
+      referenceLocalHints: referenceHints,
     });
     return {
       rawOutput: localResult.rawOutput,
@@ -207,9 +216,9 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     communicationStyle: params.communicationStyle,
   });
   // Learned rules are appended as guidance, never as overrides of hard rules.
-  const systemPrompt = params.guidance
-    ? `${baseSystemPrompt}\n\n${params.guidance}`
-    : baseSystemPrompt;
+  const systemPrompt = [baseSystemPrompt, params.guidance, params.referenceGuidance]
+    .filter((section): section is string => Boolean(section?.trim()))
+    .join('\n\n');
   const { message: userMessage, context } = buildUserMessage(
     params.prompt,
     params.activeCode,
@@ -219,6 +228,9 @@ export async function callCodingProvider(params: ProviderCallParams): Promise<Pr
     params.contextBudget,
     params.preferTypeFiles
   );
+  if (params.referenceGuidance) {
+    context.estimatedTokens += estimateTokens(params.referenceGuidance);
+  }
 
   if (provider === 'openai' || provider === 'openai-compatible') {
     const apiKey = params.apiKey?.trim() || envKey('OPENAI_API_KEY');

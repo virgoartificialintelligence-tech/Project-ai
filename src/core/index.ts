@@ -16,7 +16,13 @@ import { enforceCodeOnly } from './enforcer.js';
 import { evaluateGuardrail } from './guardrail.js';
 import { formatRefusalAsCode, getCommentPrefix } from './prompts.js';
 import { callCodingProvider, DEFAULT_MODELS } from './providers.js';
-import type { GenerateRequest, GenerateResponse } from './types.js';
+import {
+  analyzeReferenceRepository,
+  referenceLocalHints,
+  renderReferenceGuidance,
+  selectRelevantConcepts,
+} from './referenceRepo.js';
+import type { GenerateRequest, GenerateResponse, ReferenceRepositoryAnalysis } from './types.js';
 
 export * from './types.js';
 export { analyzeCode } from './analyzer.js';
@@ -51,11 +57,13 @@ export type { AssistantPlugin, PluginResult } from './plugins/index.js';
 export { enforceCodeOnly, createUnifiedDiff } from './enforcer.js';
 export { buildSystemPrompt, formatRefusalAsCode } from './prompts.js';
 export { DEFAULT_MODELS } from './providers.js';
+export { analyzeReferenceRepository, renderReferenceGuidance } from './referenceRepo.js';
 
 /** A real pipeline stage, reported to streaming callers as it happens. */
 export interface PipelineStage {
   stage:
     | 'guardrail'
+    | 'reference'
     | 'context'
     | 'generating'
     | 'enforcing'
@@ -171,6 +179,25 @@ export async function runCodeOnlyAI(
     })
     .map((rule) => rule.id);
 
+  // Reference-repository learning: accept a precomputed browser analysis or
+  // inspect a public repo server-side. Either way only bounded, structured
+  // concepts cross into the generator — never the repository's source text.
+  let referenceAnalysis: ReferenceRepositoryAnalysis | undefined = request.referenceAnalysis;
+  if (!referenceAnalysis && request.referenceRepoUrl?.trim()) {
+    emit({
+      stage: 'reference',
+      message: 'Inspecting reference repository concepts',
+      progress: 0.1,
+    });
+    referenceAnalysis = await analyzeReferenceRepository({
+      url: request.referenceRepoUrl.trim(),
+      task: request.prompt,
+    });
+  }
+  const referenceGuidance = renderReferenceGuidance(referenceAnalysis, request.prompt);
+  const referenceHints = referenceLocalHints(referenceAnalysis, request.prompt);
+  const referenceConcepts = selectRelevantConcepts(referenceAnalysis, request.prompt, 6);
+
   emit({ stage: 'context', message: 'Selecting workspace context', progress: 0.15 });
   emit({
     stage: 'generating',
@@ -194,6 +221,8 @@ export async function runCodeOnlyAI(
     contextBudget: learnedContextBudget,
     preferTypeFiles: learnedPreferTypes,
     guidance: learnedGuidance,
+    referenceGuidance,
+    referenceLocalHints: referenceHints,
   });
 
   emit({ stage: 'enforcing', message: 'Enforcing code-only output', progress: 0.55 });
@@ -299,6 +328,8 @@ export async function runCodeOnlyAI(
         activeFilename: undefined,
         projectFiles: undefined,
         history: undefined,
+        guidance: learnedGuidance,
+        referenceGuidance,
       }),
   });
   enforced.files = repair.files;
@@ -430,6 +461,18 @@ export async function runCodeOnlyAI(
           estimatedTokens: providerResult.context.estimatedTokens,
           budget: providerResult.context.budget,
           strategy: providerResult.context.strategy,
+        }
+      : undefined,
+    reference: referenceAnalysis
+      ? {
+          repository: referenceAnalysis.repository.fullName,
+          url: referenceAnalysis.repository.url,
+          license: referenceAnalysis.repository.license,
+          summary: referenceAnalysis.summary,
+          concepts: referenceConcepts,
+          filesInspected: referenceAnalysis.filesInspected.length,
+          warnings: referenceAnalysis.warnings,
+          guidanceApplied: referenceGuidance.length > 0,
         }
       : undefined,
     evolution,

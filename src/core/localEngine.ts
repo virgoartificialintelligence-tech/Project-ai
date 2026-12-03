@@ -19,6 +19,8 @@ interface LocalGenerateParams {
   activeCode?: string;
   activeFilename?: string;
   projectFiles?: Array<{ filename: string; language: string; content: string }>;
+  /** Concept-derived routing cues that do not become part of generated names. */
+  referenceLocalHints?: string[];
 }
 
 /**
@@ -392,7 +394,13 @@ function sourceRequiredNotice(mode: TaskMode, language: string): LocalEngineResu
 }
 
 export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngineResult {
-  const { prompt, mode, strictness, language, activeCode, activeFilename, projectFiles } = params;
+  const { prompt, mode, strictness, language, activeCode, activeFilename, projectFiles, referenceLocalHints } = params;
+  const referenceHints = (referenceLocalHints ?? []).filter(Boolean).slice(0, 2);
+  // Cues steer deterministic routing only. The user's prompt remains the source
+  // of names and requirements, so reference vocabulary does not leak into files.
+  const routedPrompt = referenceHints.length > 0
+    ? `${prompt}\nReference architecture cues: ${referenceHints.join(', ')}`
+    : prompt;
 
   if (['review', 'security', 'performance', 'architecture'].includes(mode)) {
     return synthesizeAdvancedSkill({
@@ -439,14 +447,21 @@ export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngin
   }
 
   // Real-time communication architectures (WebSocket, WebRTC, Webhook Notifier)
-  const realtime = synthesizeRealtimeCommsCode(prompt, language);
+  const realtime = synthesizeRealtimeCommsCode(routedPrompt, language);
   if (realtime) return realtime;
 
   // Compositional synthesis before static blueprints
-  const composed = synthesizeCompositionalCode({ prompt, language });
+  const composed = synthesizeCompositionalCode({ prompt: routedPrompt, language });
   if (composed) return composed;
 
-  const rawOutput = runLocalEngine(params);
+  const rawOutput = runLocalEngine({
+    ...params,
+    // Only the routing copy changes. `runLocalEngine` uses its own prompt for
+    // blueprint selection, while generated identifiers stay tied to the user's
+    // original request through the dedicated `referenceLocalHints` field.
+    prompt: params.prompt,
+    referenceLocalHints: referenceHints,
+  });
   return {
     rawOutput,
     intent: activeCode?.trim() ? `active_code_${mode}` : `template_${mode}`,
@@ -455,8 +470,13 @@ export function runLocalEngineWithTrace(params: LocalGenerateParams): LocalEngin
 }
 
 export function runLocalEngine(params: LocalGenerateParams): string {
-  const { prompt, mode, strictness, language, activeCode } = params;
-  const p = prompt.toLowerCase();
+  const { prompt, mode, strictness, language, activeCode, referenceLocalHints } = params;
+  const routingHints = (referenceLocalHints ?? []).filter(Boolean).slice(0, 2);
+  // Match blueprints against task + concept cues, but keep `prompt` untouched for
+  // identifiers, embedded examples, and user-facing text.
+  const p = routingHints.length > 0
+    ? `${prompt}\n${routingHints.join(' ')}`.toLowerCase()
+    : prompt.toLowerCase();
 
   if (activeCode && activeCode.trim()) {
     if (mode === 'audit') {

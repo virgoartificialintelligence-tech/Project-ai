@@ -8,6 +8,7 @@ import type {
   StrictnessMode,
   TaskMode,
 } from './types.js';
+import { normalizeReferenceAnalysis } from './referenceValidation.js';
 
 export const TASK_MODES: readonly TaskMode[] = [
   'generate',
@@ -187,6 +188,8 @@ export function parseGenerateRequest(body: unknown): GenerateRequest {
     apiKey: optionalString(raw.apiKey, 'apiKey'),
     model: optionalString(raw.model, 'model'),
     baseUrl: optionalString(raw.baseUrl, 'baseUrl'),
+    referenceRepoUrl: optionalString(raw.referenceRepoUrl, 'referenceRepoUrl'),
+    referenceAnalysis: normalizeReferenceAnalysis(raw.referenceAnalysis),
   };
   return request;
 }
@@ -202,4 +205,18 @@ export function parseChatRequest(body: unknown): ChatRequest {
     model: optionalString(raw.model, 'model'),
     baseUrl: optionalString(raw.baseUrl, 'baseUrl'),
   };
+}
+
+/** Validates and narrows a repository-analysis request. */
+export function parseReferenceRepoRequest(body: unknown): { url: string; task?: string } {
+  const raw = asRecord(body, 'body');
+  const url = optionalString(raw.url, 'url');
+  if (!url?.trim()) {
+    throw new RequestError('Invalid payload: url string is required.');
+  }
+  const task = optionalString(raw.task, 'task');
+  if (task && task.length > MAX_PROMPT_LENGTH) {
+    throw new RequestError('Reference task exceeds 24KB limit.', 413);
+  }
+  return { url: url.trim(), task: task?.trim() || undefined };
 }
