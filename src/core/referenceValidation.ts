@@ -5,7 +5,7 @@ import type {
 } from './types.js';
 
 const MAX_FILES = 10;
-const MAX_CONCEPTS = 10;
+const MAX_CONCEPTS = 100;
 
 function boundedString(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';

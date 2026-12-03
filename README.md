@@ -141,6 +141,8 @@ curl -X POST http://localhost:5173/api/generate \
   }'
 ```
 
+The concept catalog covers API style (REST, GraphQL, gRPC, tRPC), auth, realtime, queues, caching, search, payments, observability, i18n, serverless, mobile/desktop, Kubernetes, monorepos, AI/ML and vector retrieval, feature flags, analytics, state/forms/styling, ORMs and migrations, E2E tests, docs, release/security automation, storage, email, maps, CRDT collaboration, contract testing, and language-specific project boundaries (Go, Rust, JVM, .NET, Ruby, PHP, Swift, notebooks, data pipelines, CMS, events, microservices, health checks, rate limiting, test doubles, accessibility, error handling, and OpenAPI). Each concept is emitted only when the repository's tree, manifest, or dependency evidence supports it. Architecture and technology concepts use first-party source paths only: documentation sites, example apps, playgrounds, templates/registries, and test fixtures are excluded so a static docs deploy, an example Android project, or a UI `events/` page cannot masquerade as production architecture. Evidence is also ordered toward shallow paths, so a root `api/handler.ts` outweighs a copy-paste template buried in a registry.
+
 Inspection is bounded to 10 high-signal files / 120,000 characters, 20,000 tree entries, and a 15-second timeout per GitHub request. The analyzer does not follow non-GitHub URLs, execute repository code, or install anything. Only structured concepts are passed to generation; raw source and README prose are not included in the model prompt. License metadata is reported when available, and the UI warns when none is detected.
 
 ### Assistant plugins
