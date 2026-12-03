@@ -56,6 +56,8 @@ import {
   withdrawalNotice,
   type EvolutionView,
 } from './evolutionView';
+import { runAgentTask, type AgentStep } from './agentRunner';
+import { AgentTimeline } from './components/AgentTimeline';
 import { AssistantMessage } from './components/AssistantMessage';
 import { AstInspector } from './components/AstInspector';
 import { CodeViewer } from './components/CodeViewer';
@@ -63,12 +65,13 @@ import { type ProviderConfig, SettingsModal } from './components/SettingsModal';
 import type { SandboxExecutionResult } from './sandboxRunner';
 import { downloadProjectZip } from './zipExport';
 
-type ComposerMode = 'chat' | TaskMode;
+type ComposerMode = 'agent' | 'chat' | TaskMode;
 
 interface StreamEntry {
   id: string;
   prompt: string;
   kind?: 'chat' | 'code';
+  steps?: AgentStep[];
   chatResponse?: ChatResponse;
   response?: GenerateResponse;
   error?: string;
@@ -132,6 +135,7 @@ const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode?: ComposerMode 
 ];
 
 const MODE_OPTIONS: Array<{ id: ComposerMode; label: string }> = [
+  { id: 'agent', label: 'Agent' },
   { id: 'chat', label: 'Chat' },
   { id: 'generate', label: 'Generate' },
   { id: 'fix', label: 'Fix' },
@@ -254,7 +258,7 @@ function loadSavedSession(): {
         files,
         activeFileIdx,
         stream,
-        mode: (parsed.mode as ComposerMode) ?? 'chat',
+        mode: (parsed.mode as ComposerMode) ?? 'agent',
         strictness: (parsed.strictness as StrictnessMode) ?? 'pure',
         communicationStyle: (parsed.communicationStyle as CommunicationStyle) ?? 'pair',
         referenceAnalysis,
@@ -310,8 +314,8 @@ export function App() {
   const [learnedRuns, setLearnedRuns] = useState(0);
 
   const savedSession = useRef(loadSavedSession()).current;
-  const savedMode = savedSession?.mode ?? 'chat';
-  const savedTaskMode: TaskMode = savedMode === 'chat' ? 'generate' : savedMode;
+  const savedMode = savedSession?.mode ?? 'agent';
+  const savedTaskMode: TaskMode = savedMode === 'chat' || savedMode === 'agent' ? 'generate' : savedMode;
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<ComposerMode>(savedMode);
   const [strictness, setStrictness] = useState<StrictnessMode>(
@@ -445,7 +449,7 @@ export function App() {
   const safeActiveIdx = Math.min(Math.max(0, activeFileIdx), Math.max(0, files.length - 1));
   const activeFile = files[safeActiveIdx] ?? files[0];
   const isChatMode = mode === 'chat';
-  const isReportMode = mode !== 'chat' && REPORT_TASK_MODES.includes(mode);
+  const isReportMode = mode !== 'chat' && mode !== 'agent' && REPORT_TASK_MODES.includes(mode);
 
   const applyGeneratedFiles = (nextFiles: GeneratedFile[], taskMode: TaskMode) => {
     if (!Array.isArray(nextFiles) || nextFiles.length === 0) return;
@@ -581,7 +585,7 @@ export function App() {
     if (nextMode !== 'generate') {
       setUseActiveContext(true);
     }
-    if (REPORT_TASK_MODES.includes(nextMode)) {
+    if (nextMode !== 'agent' && REPORT_TASK_MODES.includes(nextMode)) {
       setStrictness('pure');
     }
   };
@@ -625,6 +629,88 @@ export function App() {
     ]);
 
     try {
+      if (effectiveMode === 'agent') {
+        const history = stream
+          .filter((entry) => (entry.chatResponse && !entry.chatResponse.model.startsWith('plugin:')) || entry.response?.allowed)
+          .slice(-6)
+          .flatMap((entry) => [
+            { role: 'user' as const, content: entry.prompt },
+            {
+              role: 'assistant' as const,
+              content: entry.chatResponse?.content ?? entry.response?.rawCode ?? '',
+            },
+          ]);
+
+        const agentResult = await runAgentTask(
+          {
+            prompt: text,
+            mode: 'agent',
+            language,
+            activeCode: useActiveContext ? activeFile?.content : undefined,
+            activeFilename: useActiveContext ? activeFile?.filename : undefined,
+            projectFiles: useActiveContext ? files : [],
+            provider: providerConfig.provider,
+            model: providerConfig.model,
+            apiKey: providerConfig.apiKey || undefined,
+            baseUrl: providerConfig.baseUrl || undefined,
+            strictness,
+            communicationStyle,
+            history,
+          },
+          (steps) => {
+            if (activeRequestIdRef.current !== entryId) return;
+            setStream((prev) =>
+              prev.map((item) => (item.id === entryId ? { ...item, steps } : item))
+            );
+          }
+        );
+
+        if (activeRequestIdRef.current !== entryId) return;
+
+        if (agentResult.error) {
+          throw new Error(agentResult.error);
+        }
+
+        if (agentResult.kind === 'chat' && agentResult.chatResponse) {
+          setStream((prev) =>
+            prev.map((item) =>
+              item.id === entryId
+                ? { ...item, kind: 'chat', steps: agentResult.steps, chatResponse: agentResult.chatResponse }
+                : item
+            )
+          );
+          if (autoSpeak) speakText(agentResult.chatResponse.content, entryId);
+          return;
+        }
+
+        if (agentResult.generateResponse) {
+          const genResp = agentResult.generateResponse;
+          if (genResp.files && genResp.files.length > 0) {
+            setFiles((prev) => {
+              const next = [...prev];
+              for (const file of genResp.files) {
+                const idx = next.findIndex((f) => f.filename === file.filename);
+                if (idx >= 0) next[idx] = file;
+                else next.push(file);
+              }
+              return next;
+            });
+            setActiveFileIdx(0);
+          }
+          if (agentResult.sandboxResult) {
+            setSandboxResult(agentResult.sandboxResult);
+          }
+          setStream((prev) =>
+            prev.map((item) =>
+              item.id === entryId
+                ? { ...item, kind: 'code', steps: agentResult.steps, response: genResp }
+                : item
+            )
+          );
+          return;
+        }
+      }
+
       if (effectiveMode === 'chat') {
         const history = stream
           .filter((entry) => (entry.chatResponse && !entry.chatResponse.model.startsWith('plugin:')) || entry.response?.allowed)
@@ -1015,7 +1101,14 @@ export function App() {
                             : <Code2 className="h-3.5 w-3.5 text-emerald-400" />}
                         </div>
                         <div className="min-w-0 flex-1 space-y-3 pt-1">
-                          {!response && !chatResponse && !entry.error && (
+                          {entry.steps && entry.steps.length > 0 && (
+                            <AgentTimeline
+                              steps={entry.steps}
+                              isRunning={!response && !chatResponse && !entry.error}
+                            />
+                          )}
+
+                          {!response && !chatResponse && !entry.error && (!entry.steps || entry.steps.length === 0) && (
                             <p className="animate-pulse text-sm text-zinc-400">Thinking…</p>
                           )}
 
